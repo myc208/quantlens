@@ -1297,32 +1297,32 @@ class MarketRegime(unittest.TestCase):
     def test_the_briefing_line_says_the_state_in_plain_words(self):
         stressed = self.block()
         self.assertEqual(ff.regime_line(stressed),
-                         "🔴 Market regime: stressed · VIX curve inverted (VIX 35.9 above VIX3M 30.9), 4th session in a row")
+                         "🔴 Market mood: nervous · traders are paying more to protect against the next month than the next three, 4th session in a row")
         first = self.block(self.ROWS[:3])                                    # 17 Nov: the first inverted day
-        self.assertTrue(ff.regime_line(first).endswith("first inverted session"))
+        self.assertTrue(ff.regime_line(first).endswith("first session like this"))
         flat = self.block([["2026-11-16", 23.15, 22.91, 23.02]])
-        self.assertEqual(ff.regime_line(flat), "🟡 Market regime: elevated · VIX 22.9, curve flat (VIX3M 23.0)")
+        self.assertEqual(ff.regime_line(flat), "🟡 Market mood: a bit jumpy · traders are starting to pay up for protection")
         high = self.block([["2026-10-01", 21.0, 22.0, 25.0]])
-        self.assertEqual(ff.regime_line(high), "🟡 Market regime: elevated · VIX 22.0, curve in contango (VIX3M 25.0)")
+        self.assertEqual(ff.regime_line(high), "🟡 Market mood: a bit jumpy · traders are starting to pay up for protection")
         calm = self.block([["2026-11-12", 13.1, 14.2, 17.1]])
-        self.assertEqual(ff.regime_line(calm), "🟢 Market regime: normal · VIX 14.2, curve in contango (VIX3M 17.1)")
+        self.assertEqual(ff.regime_line(calm), "🟢 Market mood: calm · traders are not paying up for protection")
         self.assertTrue(ff.regime_line({**calm, "status": "stale"}).endswith("· reading of 12 Nov"))
-        self.assertEqual(ff.regime_line(ff.empty_regime("down")), "⚪ Market regime unavailable: the VIX curve could not be read")
+        self.assertEqual(ff.regime_line(ff.empty_regime("down")), "⚪ Market mood unavailable: the gauge could not be read")
         self.assertIsNone(ff.regime_line(None))                              # a snapshot from before V3.1
 
     def test_the_regime_heads_the_briefing_and_is_escaped_for_markdown(self):
         snapshot = {"generatedAt": "2026-11-21T11:18:28Z", "assets": [], "macro": {"regime": self.block()}}
         signals = [{"ticker": "MU", "name": "Micron", "trend": "Uptrend", "technical": 70.0, "fundamental": 60.0}]
         plain = ff.build_briefing(snapshot, signals, None, "passed", None, NOW, [], ff.BriefingFormat(False)).split("\n")
-        self.assertTrue(plain[1].startswith("🔴 Market regime: stressed"))   # title and date, then the regime
+        self.assertTrue(plain[1].startswith("🔴 Market mood: nervous"))      # title and date, then the mood
         markdown = ff.build_briefing(snapshot, signals, None, "passed", None, NOW, [], ff.BriefingFormat(True)).split("\n")
-        self.assertIn(r"\(VIX 35\.9 above VIX3M 30\.9\)", markdown[1])
+        self.assertEqual(markdown[1], plain[1], "plain words need no MarkdownV2 escaping")
         held = ff.build_briefing(snapshot, None, None, "failed", "the browser test gate (Gate 2)", NOW, [], ff.BriefingFormat(False))
-        self.assertNotIn("Market regime", held)                              # unpublished data is not reported
+        self.assertNotIn("Market mood", held)                              # unpublished data is not reported
         refresh_failed = ff.build_briefing(snapshot, signals, None, "failed", "data refresh", NOW, [], ff.BriefingFormat(False))
-        self.assertIn("Market regime: stressed", refresh_failed)             # the last good snapshot's regime
+        self.assertIn("Market mood: nervous", refresh_failed)             # the last good snapshot's regime
         old = {"generatedAt": "2026-11-20T00:00:00Z", "assets": [], "macro": {"riskFree": {}}}
-        self.assertNotIn("Market regime", ff.build_briefing(old, signals, None, "passed", None, NOW, [], ff.BriefingFormat(False)))
+        self.assertNotIn("Market mood", ff.build_briefing(old, signals, None, "passed", None, NOW, [], ff.BriefingFormat(False)))
 
     def test_the_committed_snapshot_regime_is_consistent_with_its_own_rules(self):
         regime = ff.load_json(SNAPSHOT_PATH)["macro"].get("regime")
@@ -1517,12 +1517,13 @@ class RiskFirstBriefing(unittest.TestCase):
         text = self.text()
         lines = text.split("\n")
         self.assertEqual(lines[0], "QuantLens daily briefing · Fri 20 Nov 2026")
-        self.assertTrue(lines[1].startswith("🔴 Market regime: stressed"))
-        order = ["⚡ Triggers today", "US / Global · 2 Uptrend · 1 Recovering · 2 Downtrend", "SGX · 1 Uptrend · 1 Downtrend",
-                 "Crypto (24/7) · 2 Downtrend", "Next 30 days", "Tradable: 3 Uptrend · 1 Recovering · 5 Downtrend", "✅ 10/10 fresh"]
+        self.assertTrue(lines[1].startswith("🔴 Market mood: nervous"))
+        order = ["⚡ What happened today", "US / Global · 2 heading up · 1 climbing back · 2 heading down",
+                 "SGX · 1 heading up · 1 heading down", "Crypto (24/7) · 2 heading down", "Next 30 days",
+                 "Where things stand: 3 heading up · 1 climbing back · 5 heading down", "✅ 10/10 fresh"]
         positions = [text.index(marker) for marker in order]
         self.assertEqual(positions, sorted(positions))
-        self.assertTrue(text.endswith("Trend regimes describe the past; they do not predict returns. Not financial advice."))
+        self.assertTrue(text.endswith("This describes what prices have already done. It does not predict returns, and it is not financial advice."))
 
     def test_no_buy_hold_or_sell_remains_in_any_edition(self):
         for now in (self.WEEKDAY, self.SUNDAY):
@@ -1534,42 +1535,42 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_indices_never_appear_in_the_lists_or_the_tally(self):
         text = self.text()
         self.assertNotIn("^GSPC", text)                                      # its −2.85σ move and its Downtrend are both left out
-        self.assertIn("Uptrend (3M vs S&P 500): WMT +37.0% · XOM +5.0%", text)
-        self.assertIn("Downtrend (3M vs S&P 500): MU −31.0% · TSLA", text)   # weakest first, no RS last
+        self.assertIn("Heading up (vs S&P 500 over 3 months): WMT +37.0% · XOM +5.0%", text)
+        self.assertIn("Heading down (vs S&P 500 over 3 months): MU −31.0% · TSLA", text)   # weakest first, no RS last
 
     def test_trend_lines_rank_by_relative_strength_and_count_the_rest(self):
         rows = [self.row(name, trend="Uptrend", relativeStrength3m=rs) for name, rs in (("A", 0.10), ("B", 0.30), ("C", None), ("D", 0.20), ("E", -0.05))]
-        self.assertEqual(ff.trend_line("Uptrend", rows, True, "S&P 500"), "Uptrend (3M vs S&P 500): B +30.0% · D +20.0% · A +10.0% · 2 more")
-        self.assertEqual(ff.trend_line("Uptrend", rows, False, "S&P 500"), "Uptrend (3M vs S&P 500): E −5.0% · A +10.0% · D +20.0% · 2 more")
+        self.assertEqual(ff.trend_line("Uptrend", rows, True, "S&P 500"), "Heading up (vs S&P 500 over 3 months): B +30.0% · D +20.0% · A +10.0% · 2 more")
+        self.assertEqual(ff.trend_line("Uptrend", rows, False, "S&P 500"), "Heading up (vs S&P 500 over 3 months): E −5.0% · A +10.0% · D +20.0% · 2 more")
         bare = [self.row("X", trend="Downtrend"), self.row("Y", trend="Downtrend")]
-        self.assertEqual(ff.trend_line("Downtrend", bare, False, "STI"), "Downtrend: X · Y")   # no RS: no benchmark in the label
+        self.assertEqual(ff.trend_line("Downtrend", bare, False, "STI"), "Heading down: X · Y")   # no RS: no benchmark in the label
         self.assertIsNone(ff.trend_line("Extended", rows, True, "S&P 500"))
 
     def test_the_tally_counts_every_regime_and_leaves_out_empty_ones(self):
         rows = [self.row("A", trend="Uptrend"), self.row("B", trend="Extended"), self.row("C", trend="Downtrend"),
                 self.row("D", trend="Downtrend"), self.row("E", trend=None)]
-        self.assertEqual(ff.tally_text(rows), "1 Uptrend · 1 Extended · 2 Downtrend")
+        self.assertEqual(ff.tally_text(rows), "1 heading up · 1 up fast, stretched · 2 heading down")
         self.assertEqual(ff.tally_text([self.row("E", trend=None)]), "")
 
     def test_a_quiet_day_has_no_trigger_block_and_never_says_nothing_happened(self):
         calm = [dict(row, zScore=0.2, dailyReturn=0.001) for row in self.signals()]
         text = self.text(signals=calm, snapshot=self.snapshot(regime_rows=[["2026-11-20", 13.1, 14.2, 17.1]]))
-        self.assertNotIn("Triggers", text)
-        for banned in ("No notable", "No Uptrend", "No Downtrend", "No shifts", "Movers:"):
+        self.assertNotIn("What happened today", text)
+        for banned in ("No notable", "No heading up", "No heading down", "No shifts", "Movers:"):
             self.assertNotIn(banned, text)
 
     def test_empty_lines_are_left_out_within_a_bucket(self):
         text = self.text()
         crypto = text[text.index("Crypto (24/7)"):text.index("Next 30 days")]
-        self.assertNotIn("Uptrend", crypto)                                  # no Uptrend in the bucket: no line, no count
-        self.assertIn("Downtrend (3M vs BTC): ETH-USD −14.0% · BTC-USD", crypto)
+        self.assertNotIn("heading up", crypto)                               # no Uptrend in the bucket: no line, no count
+        self.assertIn("Heading down (vs BTC over 3 months): ETH-USD −14.0% · BTC-USD", crypto)
 
     # --- T1 moves ---------------------------------------------------------------
 
     def test_moves_fire_beyond_two_and_a_half_sigma_only(self):
         rows = [self.row("EDGE", dailyReturn=-0.03, zScore=-2.50), self.row("OVER", dailyReturn=-0.03, zScore=-2.51)]
         text = self.text(signals=rows)
-        self.assertIn("Big moves: OVER −3.0% (−2.5σ)", text)
+        self.assertIn("Big moves: OVER −3.0% (big for it)", text)
         self.assertNotIn("EDGE −3.0%", text.split("US / Global")[0])
 
     def test_a_move_is_reported_once_per_session(self):
@@ -1577,7 +1578,7 @@ class RiskFirstBriefing(unittest.TestCase):
         self.assertNotIn("Big moves", repeat)
         self.assertNotIn("Movers:", repeat)
         first = self.text(previous=None)                                     # nothing to compare with: report it
-        self.assertIn("Big moves: MU −13.9% (−2.6σ) · VOO −3.4% (−2.6σ)", first)
+        self.assertIn("Big moves: MU −13.9% (big for it) · VOO −3.4% (big for it)", first)
 
     # --- T1 absolute-move guardrail (V3.4) ----------------------------------------
 
@@ -1591,7 +1592,7 @@ class RiskFirstBriefing(unittest.TestCase):
         rows = [self.row("AMD", dailyReturn=-0.132, zScore=-2.09), self.row("NEAR", dailyReturn=-0.0999, zScore=-1.2),
                 self.row("EXACT", dailyReturn=0.10, zScore=1.1)]
         text = self.text(signals=rows)
-        self.assertIn("• Big moves: AMD −13.2% (−2.1σ, beyond 10%) · EXACT +10.0% (+1.1σ, beyond 10%)", text)
+        self.assertIn("• Big moves: AMD −13.2% (big for it, and past 10%) · EXACT +10.0% (bigger than usual, and past 10%)", text)
         self.assertNotIn("NEAR −10.0%", text.split("US / Global")[0])      # 9.99% stays a mover at most
 
     def test_each_asset_class_has_its_own_size(self):
@@ -1599,7 +1600,7 @@ class RiskFirstBriefing(unittest.TestCase):
                 self.row("FUND", dailyReturn=-0.05, zScore=-2.0, assetClass="etf"), self.row("FUND2", dailyReturn=-0.049, zScore=-2.0, assetClass="etf")]
         moved = [row["ticker"] for row in ff.big_moves(rows, {}, weekend=False)]
         self.assertEqual(moved, ["COIN", "FUND"])
-        self.assertEqual(ff.move_text(rows[2]), "FUND −5.0% (−2.0σ, beyond 5%)")
+        self.assertEqual(ff.move_text(rows[2]), "FUND −5.0% (big for it, and past 5%)")
         self.assertEqual(ff.move_threshold(self.row("IDX", assetClass="index")), None)   # indices are never tradable anyway
 
     def test_moves_are_ranked_by_how_far_past_their_trigger_they_are(self):
@@ -1607,7 +1608,7 @@ class RiskFirstBriefing(unittest.TestCase):
                 self.row("BOTH", dailyReturn=-0.12, zScore=-3.5)]
         self.assertEqual([row["ticker"] for row in ff.big_moves(rows, {}, weekend=False)], ["SIZE", "BOTH", "SIGMA"])   # 1.40, 1.40 (3.5/2.5), 1.04
         unknown = self.row("NEW", dailyReturn=-0.11, zScore=None)
-        self.assertEqual(ff.move_text(unknown), "NEW −11.0% (σ not known, beyond 10%)")
+        self.assertEqual(ff.move_text(unknown), "NEW −11.0% (size not known, and past 10%)")
 
     def test_a_size_trigger_is_also_reported_once_per_session_and_crypto_only_at_weekends(self):
         rows = [self.row("BIG", dailyReturn=-0.12, zScore=-1.5)]
@@ -1651,18 +1652,18 @@ class RiskFirstBriefing(unittest.TestCase):
         flips = ff.trend_flips(rows, {}, weekend=False)
         self.assertEqual([flip["ticker"] for flip in flips], ["J69U.SI", "TSLA", "VOO", "EMA1", "EMA2"])
         text = self.text(signals=rows)
-        self.assertIn("• Trend flips (held two closes): J69U.SI Uptrend → Recovering · TSLA Uptrend → Recovering · "
-                      "VOO Pullback → Downtrend · EMA1 Uptrend → Pullback · +1 more", text)
-        self.assertNotIn("Trend flips", self.text(signals=rows, previous=self.previous_for(rows, "2026-11-20")))   # same session again
+        self.assertIn("• Trend changes (held two closes): J69U.SI heading up → climbing back · TSLA heading up → climbing back · "
+                      "VOO dipping → heading down · EMA1 heading up → dipping · +1 more", text)
+        self.assertNotIn("Trend changes", self.text(signals=rows, previous=self.previous_for(rows, "2026-11-20")))   # same session again
         everything = rows + [self.row("ETH-USD", "crypto", trendHistory=self.states(up, recovering, recovering))]
         weekend = self.text(signals=everything, now=self.SUNDAY, previous=self.previous_for(everything, "2026-11-19"))
-        self.assertIn("• Trend flips (held two closes): ETH-USD Uptrend → Recovering", weekend)              # crypto only
+        self.assertIn("• Trend changes (held two closes): ETH-USD heading up → climbing back", weekend)      # crypto only
 
     def test_flips_sit_after_moves_and_before_tone(self):
         rows = [self.row("MU", dailyReturn=-0.139, zScore=-2.63, trendHistory=self.states(("Uptrend", True, True), ("Recovering", False, True), ("Recovering", False, True)))]
         shifts = [{"ticker": "MU", "from": "positive", "to": "negative", "before": 0.5, "after": -0.5, "delta": -1.0, "headline": "H"}]
-        block = self.text(signals=rows, shifts=shifts).split("⚡ Triggers today\n")[1].split("\n\n")[0].split("\n")
-        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend flips (held two closes)", "• Tone"])
+        block = self.text(signals=rows, shifts=shifts).split("⚡ What happened today\n")[1].split("\n\n")[0].split("\n")
+        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Tone"])
 
     # --- trigger records, shared with data/bot_context.json (V3.4) -----------------------
 
@@ -1688,8 +1689,8 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_triggered_moves_are_not_repeated_as_bucket_movers(self):
         text = self.text()
         movers = [line for line in text.split("\n") if line.startswith("Movers:")]
-        self.assertEqual(movers[0], "Movers: TSLA −7.6% (−2.5σ)")           # MU and VOO are already triggers
-        self.assertEqual(movers[1], "Movers: A17U.SI −2.3% (−2.0σ)")
+        self.assertEqual(movers[0], "Movers: TSLA −7.6% (big for it)")      # MU and VOO are already triggers
+        self.assertEqual(movers[1], "Movers: A17U.SI −2.3% (big for it)")
 
     # --- T2 regime --------------------------------------------------------------
 
@@ -1697,14 +1698,14 @@ class RiskFirstBriefing(unittest.TestCase):
         rows = [["2026-11-19", 23.0, 22.9, 23.0], ["2026-11-20", 26.7, 25.5, 25.0]]   # inverted on the 20th only
         snapshot = self.snapshot(regime_rows=rows)
         self.assertEqual(ff.regime_transition(snapshot["macro"]["regime"]), {"dayOne": True, "uninverted": False, "priorStreak": 0})
-        self.assertIn("VIX curve inverted today, day 1: VIX 25.5 above VIX3M 25.0", self.text(snapshot=snapshot))
+        self.assertIn("Mood turned nervous today: traders began paying more to protect against the next month than the next three", self.text(snapshot=snapshot))
         saturday = self.text(snapshot=snapshot, now=self.SATURDAY, previous=self.previous(as_of="2026-11-20", regime_as_of="2026-11-20"))
-        self.assertNotIn("day 1", saturday)
+        self.assertNotIn("Mood turned nervous today", saturday)
 
     def test_the_first_session_out_of_an_inversion_fires(self):
         rows = MarketRegime.ROWS[:-1] + [["2026-11-20", 21.0, 24.0, 25.0]]  # three inverted sessions, then 0.96
         text = self.text(snapshot=self.snapshot(regime_rows=rows))
-        self.assertIn("VIX curve no longer inverted: elevated after 3 inverted sessions", text)
+        self.assertIn("Mood settled back to a bit jumpy after 3 nervous sessions", text)
 
     # --- T3 earnings ------------------------------------------------------------
 
@@ -1744,7 +1745,7 @@ class RiskFirstBriefing(unittest.TestCase):
         shifts = [{"ticker": "^GSPC", "from": "negative", "to": "positive", "before": -0.4, "after": 0.4, "delta": 0.8, "headline": "Index"},
                   {"ticker": "WMT", "from": "positive", "to": "negative", "before": 0.24, "after": -0.09, "delta": -0.33, "headline": "W" * 90}]
         text = self.text(shifts=shifts, previous=self.previous(as_of="2026-11-20"))
-        self.assertIn("⚡ Triggers today\n• Tone: WMT positive → negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
+        self.assertIn("⚡ What happened today\n• Tone: WMT positive → negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
         self.assertNotIn("Index", text)
         self.assertNotIn("Headline tone shifts", text)
 
@@ -1766,7 +1767,7 @@ class RiskFirstBriefing(unittest.TestCase):
         self.assertTrue(ff.is_weekend_run(self.SUNDAY))
         self.assertFalse(ff.is_weekend_run(self.WEEKDAY))                    # Friday 22:30 UTC carries Friday's close
         text = self.text(now=self.SUNDAY, previous=self.previous(as_of="2026-11-20", regime_as_of="2026-11-20"))
-        self.assertTrue(text.startswith("QuantLens · week ahead · Sun 22 Nov 2026\n🔴 Market regime (Friday close): stressed"))
+        self.assertTrue(text.startswith("QuantLens · week ahead · Sun 22 Nov 2026\n🔴 Market mood (Friday close): nervous"))
         for absent in ("US / Global", "SGX ·", "Uptrend", "Movers:", "Tradable:"):
             self.assertNotIn(absent, text)
         week = text.split("Next 7 days\n")[1].split("\n\n")[0].split("\n")
@@ -1774,14 +1775,14 @@ class RiskFirstBriefing(unittest.TestCase):
                                 "• Fri 27 Nov: US closes 1:00 PM ET",
                                 "• No FOMC, CPI or watchlist earnings. Next: FOMC rate decision (+ projections) Wed 9 Dec"])
         self.assertIn("Next 30 days watch\nMacro: FOMC rate decision (+ projections) Wed 9 Dec · US CPI (November) Thu 10 Dec", text)
-        self.assertIn("Weekend crypto check (UTC day to 20 Nov)\nBTC-USD −5.0% (−2.0σ) · Downtrend\nETH-USD −7.7% (−2.5σ) · Downtrend · 3M vs BTC −14.0%", text)
-        self.assertIn("Crypto: 2 Downtrend", text)
+        self.assertIn("Weekend crypto check (UTC day to 20 Nov)\nBTC-USD −5.0% (big for it) · heading down\nETH-USD −7.7% (big for it) · heading down · −14.0% vs Bitcoin over 3 months", text)
+        self.assertIn("Crypto: 2 heading down", text)
 
     def test_weekend_triggers_are_crypto_moves_only_among_moves(self):
         rows = self.signals()
         rows[-1] = dict(rows[-1], quoteAsOf="2026-11-21", zScore=-3.1, dailyReturn=-0.09)   # a new UTC day for ETH
         text = self.text(signals=rows, now=self.SUNDAY, previous=self.previous(as_of="2026-11-20", regime_as_of="2026-11-20"))
-        self.assertIn("• Big moves: ETH-USD −9.0% (−3.1σ)", text)
+        self.assertIn("• Big moves: ETH-USD −9.0% (very big for it)", text)
         self.assertNotIn("MU −13.9%", text)
 
     # --- failures, markdown, size ---------------------------------------------------
@@ -1790,7 +1791,7 @@ class RiskFirstBriefing(unittest.TestCase):
         text = self.text(outcome="failed", failed_step="Gate 2 (browser tests)", signals=None)
         lines = text.split("\n")
         self.assertTrue(lines[2].startswith("❌ Gate 2 (browser tests) failed, so today's data was NOT published"))
-        for absent in ("Market regime", "Triggers", "US / Global", "Next 30 days"):
+        for absent in ("Market mood", "What happened today", "US / Global", "Next 30 days"):
             self.assertNotIn(absent, text)
         self.assertIn("❌ Gate 2 (browser tests) failed · held back", text)
         refresh = self.text(outcome="failed", failed_step="data refresh")
@@ -1799,7 +1800,7 @@ class RiskFirstBriefing(unittest.TestCase):
 
     def test_markdown_escapes_the_new_symbols(self):
         text = self.text(markdown=True, links=[("Open QuantLens", "https://user.github.io/quantlens/")])
-        self.assertIn(r"\(−2\.6σ\)", text)
+        self.assertIn(r"\(big for it\)", text)
         self.assertIn(r"±5\.8% \(worst −16\.2%\)", text)
         self.assertIn("*US / Global*", text)
         self.assertIn("[Open QuantLens](https://user.github.io/quantlens/)", text)

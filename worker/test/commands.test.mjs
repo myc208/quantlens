@@ -1,11 +1,18 @@
 /**
- * The six commands, answered by code from bot_context.json: exact text against the frozen
- * fixture, and shape, size and escaping against the file the pipeline commits today.
+ * The commands, answered by code from bot_context.json: exact text against the frozen fixture,
+ * and shape, size and escaping against the file the pipeline commits today.
+ *
+ * Two registers are covered. /details and the detailed line builders (regimeLines,
+ * rotationLines, upcomingLines) still print the figures, because digest.js feeds exactly those
+ * lines to the model; /check and the other default commands print the plain-English edition.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCommand, runCommand, assetCard, COMMANDS } from '../src/commands.js';
+import {
+  parseCommand, runCommand, assetCard, detailsCard, plainCard, COMMANDS,
+  regimeLines, rotationLines, upcomingLines,
+} from '../src/commands.js';
 import { renderLine, groupLines, chunk, TELEGRAM_LIMIT } from '../src/format.js';
 import { FIXTURE, FIXTURE_V5, COMMITTED, ENV, clone, markdownProblem } from './helpers.mjs';
 
@@ -23,8 +30,8 @@ test('parseCommand reads a command, its bot suffix and its argument', () => {
   for (const text of ['hello', 'what does /check do?', '/ check', '/', '', null, '//check']) assert.equal(parseCommand(text), null, String(text));
 });
 
-test('/check D05 is the full card, in display units', () => {
-  assert.deepEqual(plain(reply('/check D05')), [
+test('/details D05 is the full card, in display units', () => {
+  assert.deepEqual(plain(reply('/details D05')), [
     'D05.SI · DBS Group Holdings Ltd',
     'SGX · equity · close SGD 66.11 on 20 Nov 2026',
     'Trend: Pullback · Technical 32 · Fundamental 65',
@@ -38,11 +45,11 @@ test('/check D05 is the full card, in display units', () => {
     'Snapshot 22 Nov 2026 · not financial advice',
     'https://pages.example.test/quantlens/?t=D05.SI',
   ]);
-  assert.deepEqual(reply('/check dbs'), reply('/check D05.SI'));
+  assert.deepEqual(reply('/details dbs'), reply('/details D05.SI'));
 });
 
-test('/check BTC repeats each N/A reason word for word, once', () => {
-  const lines = plain(reply('/check btc'));
+test('/details BTC repeats each N/A reason word for word, once', () => {
+  const lines = plain(reply('/details btc'));
   assert.equal(lines[0], 'BTC-USD · Bitcoin');
   assert.equal(lines[1], 'crypto · close USD 58,799.00 on 20 Nov 2026');
   const btc = FIXTURE.assets.find((asset) => asset.ticker === 'BTC-USD');
@@ -57,13 +64,14 @@ test('/check BTC repeats each N/A reason word for word, once', () => {
 });
 
 test('an index card links with its ^ encoded', () => {
-  const lines = plain(reply('/check spx'));
+  const lines = plain(reply('/details spx'));
   assert.equal(lines[0], '^GSPC · S&P 500');
   assert.equal(lines.at(-1), 'https://pages.example.test/quantlens/?t=%5EGSPC');
-  assert.equal(plain(reply('/check spx', FIXTURE, {})).at(-1), 'Snapshot 22 Nov 2026 · not financial advice', 'no link without SITE_URL');
+  assert.equal(plain(reply('/details spx', FIXTURE, {})).at(-1), 'Snapshot 22 Nov 2026 · not financial advice', 'no link without SITE_URL');
+  assert.equal(plain(reply('/check spx')).at(-1), 'https://pages.example.test/quantlens/?t=%5EGSPC');
 });
 
-test('/check of something untracked says so and lists the watchlist', () => {
+test('/check and /details of something untracked say so and list the watchlist', () => {
   const amdd = plain(reply('/check AMDD'));
   assert.equal(amdd[0], "AMDD isn't tracked in QuantLens. Did you mean AMD (Advanced Micro Devices, Inc.)?");
   assert.equal(amdd[2], 'The watchlist:');
@@ -73,10 +81,13 @@ test('/check of something untracked says so and lists the watchlist', () => {
   const none = plain(reply('/check'));
   assert.equal(none[0], 'Which asset? For example /check D05, /check BTC or /check TSLA.');
   assert.ok(none.some((line) => line.startsWith('SGX: D05.SI')));
+  // The same handling, named after whichever command was typed.
+  assert.equal(plain(reply('/details'))[0], 'Which asset? For example /details D05, /details BTC or /details TSLA.');
+  assert.equal(plain(reply('/details AMDD'))[0], amdd[0]);
 });
 
-test('/regime: the VIX curve, its streak, and the next FOMC and CPI in both clocks', () => {
-  assert.deepEqual(plain(reply('/regime')), [
+test('regimeLines, the edition the model reads: the VIX curve, its streak, and the next FOMC and CPI in both clocks', () => {
+  assert.deepEqual(plain(regimeLines(FIXTURE)), [
     'Market regime: stressed 🔴',
     'VIX 35.9 above VIX3M 30.9 (ratio 1.16): the curve is inverted, 4th session in a row',
     'VIX9D 40.7 · reading of 20 Nov 2026',
@@ -87,22 +98,45 @@ test('/regime: the VIX curve, its streak, and the next FOMC and CPI in both cloc
   ]);
 });
 
-test('/regime in calm and flat markets, without data, and with no FOMC or CPI ahead', () => {
+test('regimeLines in calm and flat markets, without data, and with no FOMC or CPI ahead', () => {
   const calm = clone(FIXTURE);
   Object.assign(calm.regime, { state: 'normal', inverted: false, invertedStreak: 0, ratio: 0.85, levels: { vix9d: 13.2, vix: 14.1, vix3m: 16.6 } });
-  const calmLines = plain(reply('/regime', calm));
+  const calmLines = plain(regimeLines(calm));
   assert.equal(calmLines[0], 'Market regime: normal 🟢');
   assert.equal(calmLines[1], 'VIX 14.1 and VIX3M 16.6 (ratio 0.85): the curve slopes up (contango)');
   Object.assign(calm.regime, { state: 'elevated', ratio: 0.97 });
-  assert.equal(plain(reply('/regime', calm))[1], 'VIX 14.1 and VIX3M 16.6 (ratio 0.97): the curve is flat');
+  assert.equal(plain(regimeLines(calm))[1], 'VIX 14.1 and VIX3M 16.6 (ratio 0.97): the curve is flat');
 
   const none = clone(FIXTURE);
   none.regime = { status: 'unavailable', state: null, levels: null };
   none.events = none.events.filter((event) => !['fomc-decision', 'cpi'].includes(event.kind));
-  const lines = plain(reply('/regime', none));
+  const lines = plain(regimeLines(none));
   assert.equal(lines[0], 'Market regime: unavailable');
   assert.ok(lines.includes('No FOMC rate decision in the next 30 days of the snapshot.'));
   assert.ok(lines.includes('No US CPI release in the next 30 days of the snapshot.'));
+});
+
+/* The plain-English editions the commands actually send. */
+
+test('/regime says what the mood means, without naming the VIX curve', () => {
+  const lines = plain(reply('/regime'));
+  assert.equal(lines[0], 'What the market mood is');
+  assert.equal(lines[1], '🔴 Nervous');
+  assert.ok(lines[2].startsWith('Traders are paying more to protect against the next month than the next three'));
+  assert.ok(lines.includes('It has stayed that way for 4 sessions in a row.'));
+  assert.ok(lines.includes('Next FOMC rate decision (+ projections): Wed 9 Dec 2:00 PM ET · Thu 3:00 AM SGT'));
+  assert.ok(lines.some((line) => line.startsWith('Both can move everything at once')));
+  assert.equal(lines.at(-2), 'Background only: this changes no score, no trend and no position size.');
+  assert.equal(lines.at(-1), 'Snapshot 22 Nov 2026 · not financial advice');
+  const text = lines.join('\n');
+  for (const jargon of ['VIX3M', 'ratio', 'inverted', 'contango']) assert.ok(!text.includes(jargon), `/regime still says "${jargon}"`);
+
+  const calm = clone(FIXTURE);
+  Object.assign(calm.regime, { state: 'normal', inverted: false, invertedStreak: 0 });
+  assert.equal(plain(reply('/regime', calm))[1], '🟢 Calm');
+  const none = clone(FIXTURE);
+  none.regime = { status: 'unavailable', state: null, levels: null };
+  assert.equal(plain(reply('/regime', none))[1], 'The market-mood gauge could not be read for this snapshot.');
 });
 
 test('/triggers lists what fired in the snapshot', () => {
@@ -140,8 +174,8 @@ test('/triggers on a quiet day and on a busy one', () => {
   ]) assert.ok(lines.includes(expected), `missing: ${expected}\n${lines.join('\n')}`);
 });
 
-test('/rotation: groups by quadrant, strongest three-month reading first', () => {
-  const lines = plain(reply('/rotation'));
+test('rotationLines, the edition the model reads: groups by quadrant, strongest three-month reading first', () => {
+  const lines = plain(rotationLines(FIXTURE));
   assert.equal(lines[0], 'Rotation vs the S&P 500 in USD');
   const headings = ['Leading', 'Weakening: none', 'Lagging', 'Improving: none'].map((heading) => lines.indexOf(heading));
   assert.ok(headings.every((index, i) => index > 0 && (i === 0 || index > headings[i - 1])), `headings in order: ${headings}`);
@@ -153,8 +187,19 @@ test('/rotation: groups by quadrant, strongest three-month reading first', () =>
   assert.ok(lines.includes('A description of the past one and three months, not a signal.'));
 });
 
-test('/upcoming: the next 30 days by date, macro times in both clocks', () => {
-  assert.deepEqual(plain(reply('/upcoming')), [
+test('/rotation names each quadrant in words, keeping the three-month figure', () => {
+  const lines = plain(reply('/rotation'));
+  assert.equal(lines[0], 'Which groups lead and lag');
+  const headings = ['Ahead, and still gaining', 'Ahead, but losing steam: none', 'Behind, and still slipping', 'Behind, but catching up: none'];
+  for (const heading of headings) assert.ok(lines.includes(heading), `missing heading: ${heading}`);
+  assert.ok(lines.includes('Defensives · +28.2% · ' + FIXTURE.rotation.groups.find((group) => group.group === 'Defensives').members.join(', ')));
+  assert.ok(lines.some((line) => line.startsWith('This describes the last one and three months')));
+  const text = lines.join('\n');
+  for (const jargon of ['quadrant', 'Leading', 'Lagging', 'relative strength']) assert.ok(!text.includes(jargon), `/rotation still says "${jargon}"`);
+});
+
+test('upcomingLines, the edition the model reads: the next 30 days by date, macro times in both clocks', () => {
+  assert.deepEqual(plain(upcomingLines(FIXTURE)), [
     'The next 30 days',
     'Wed 25 Nov: ex-dividend C6L.SI · ex-dividend NEM',
     'Thu 26 Nov: US markets closed (Thanksgiving Day)',
@@ -171,10 +216,26 @@ test('/upcoming: the next 30 days by date, macro times in both clocks', () => {
   ]);
   const estimated = clone(FIXTURE);
   estimated.events[0].estimated = true;
-  assert.ok(plain(reply('/upcoming', estimated))[1].startsWith('Wed 25 Nov: ex-dividend C6L.SI (estimated) · '));
+  assert.ok(plain(upcomingLines(estimated))[1].startsWith('Wed 25 Nov: ex-dividend C6L.SI (estimated) · '));
   const empty = clone(FIXTURE);
   empty.events = [];
-  assert.match(plainText(reply('/upcoming', empty)), /Nothing scheduled/);
+  assert.match(plainText(upcomingLines(empty)), /Nothing scheduled/);
+});
+
+test('/upcoming says what each event means for a holder', () => {
+  const lines = plain(reply('/upcoming'));
+  assert.equal(lines[0], 'What is coming up');
+  assert.ok(lines.includes('Wed 25 Nov: C6L.SI goes ex-dividend · NEM goes ex-dividend'));
+  assert.ok(lines.includes('Mon 14 Dec: ORCL reports earnings after the close, and usually moves about 9.8% that day'));
+  assert.ok(lines.includes('Wed 9 Dec: FOMC rate decision (+ projections), 2:00 PM ET (Thu 3:00 AM SGT)'));
+  assert.ok(lines.some((line) => line.startsWith('Ex-dividend: you must already own the shares before that date')),
+    'the ex-dividend rule is explained once');
+  assert.equal(lines.at(-1), 'Snapshot 22 Nov 2026 · not financial advice');
+  const empty = clone(FIXTURE);
+  empty.events = [];
+  const quiet = plain(reply('/upcoming', empty));
+  assert.ok(quiet.some((line) => line.startsWith('Nothing scheduled')));
+  assert.ok(!quiet.some((line) => line.startsWith('Ex-dividend: you must')), 'no dangling explanation with no events');
 });
 
 test('/help and /start are the same, and an unknown command points to them', () => {
@@ -224,25 +285,45 @@ function reasons(asset) {
   return found;
 }
 
-test('every asset has a card that fits one message, with its date and every N/A reason (committed file and V5.0 fixture)', () => {
+test('/details gives every asset a card that fits one message, with its date and every N/A reason (committed file and V5.0 fixture)', () => {
   for (const context of [COMMITTED, FIXTURE_V5]) {
     for (const asset of context.assets) {
-      const lines = reply(`/check ${asset.ticker}`, context);
+      const lines = reply(`/details ${asset.ticker}`, context);
       assertSendable(lines, asset.ticker);
       assert.equal(chunk(lines).length, 1, `${asset.ticker} fits one message`);
       const text = plainText(lines);
       assert.ok(text.startsWith(`${asset.ticker} · ${asset.name}`));
       assert.match(text, /Snapshot \d{1,2} \w{3} \d{4} · not financial advice/);
       for (const reason of reasons(asset)) assert.ok(text.includes(reason), `${asset.ticker}: "${reason}" shown verbatim`);
-      assert.deepEqual(assetCard(asset, context, ENV), lines);
+      assert.deepEqual(detailsCard(asset, context, ENV), lines);
+    }
+  }
+});
+
+test('/check gives every asset a plain card that fits one message and names no jargon', () => {
+  // The words a beginner should never have to meet in a default reply.
+  const JARGON = ['Beta ', 'EWMA', 'VaR', 'Amihud', 'RS 1M', 'RS 3M', 'Technical ', 'Fundamental ', 'σ', 'Decision Radar:', 'quadrant'];
+  for (const context of [COMMITTED, FIXTURE_V5]) {
+    for (const asset of context.assets) {
+      const lines = reply(`/check ${asset.ticker}`, context);
+      assertSendable(lines, asset.ticker);
+      assert.equal(chunk(lines).length, 1, `${asset.ticker} fits one message`);
+      const text = plainText(lines);
+      assert.ok(text.startsWith(asset.name), `${asset.ticker} leads with its name`);
+      assert.ok(text.includes(`Exact figures and anything missing: /details ${asset.ticker}`), `${asset.ticker} points at /details`);
+      assert.match(text, /Snapshot \d{1,2} \w{3} \d{4} · not financial advice/);
+      for (const word of JARGON) assert.ok(!text.includes(word), `${asset.ticker}: /check still says "${word}"`);
+      assert.deepEqual(plainCard(asset, context, ENV), lines);
     }
   }
 });
 
 test('every command on the committed file and the V5.0 fixture is sendable', () => {
   for (const context of [COMMITTED, FIXTURE_V5]) {
-    for (const text of ['/help', '/start', '/check', '/check AAPL', '/check amdd', '/radar', '/regime', '/triggers', '/rotation', '/upcoming', '/nope']) {
+    for (const text of ['/help', '/start', '/check', '/check AAPL', '/check amdd', '/details', '/details AAPL',
+      '/radar', '/regime', '/triggers', '/rotation', '/upcoming', '/nope']) {
       assertSendable(reply(text, context), text);
     }
+    for (const asset of context.assets) assertSendable(reply(`/details ${asset.ticker}`, context), `/details ${asset.ticker}`);
   }
 });

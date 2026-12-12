@@ -2,24 +2,37 @@
  * commands.js: the slash commands, answered by code from bot_context.json (no model involved).
  *
  *   /start, /help     what the bot does and how to ask
- *   /check <TICKER>   one asset: trend regime, close, relative strength, beta, volatility,
- *                     the latest move, spread, Amihud, the next earnings and ex-dividend, and
- *                     (V5.0) its Decision Radar tier, score, dividend trap and medium stop
- *   /radar            (V5.0) the three-pillar macro regime, the health tiers and the dividend traps
- *   /regime           the VIX curve, its inverted streak, and the next FOMC and CPI (ET and SGT)
+ *   /check <TICKER>   one asset in plain English: what is happening, its health check, what it
+ *                     risks, what is coming up, and where the case breaks
+ *   /details <TICKER> the same asset as exact figures: both scores, relative strength, beta,
+ *                     EWMA volatility, VaR, spread, Amihud, traded value, the Decision Radar's
+ *                     four points and all three stop horizons
+ *   /radar            (V5.0) the macro regime, the health tiers and the dividend traps
+ *   /regime           what the VIX curve is saying, and the next FOMC and CPI (ET and SGT)
  *   /triggers         what fired in the snapshot (the Telegram briefing's rules), or a quiet day
- *   /rotation         the groups by quadrant against the S&P 500 in USD
+ *   /rotation         which groups lead and lag the S&P 500 in USD
  *   /upcoming         the next 30 days: macro events, closures, earnings, ex-dividends
  *
- * A missing figure is shown with the snapshot's own reason, word for word. Every reply ends with
- * the snapshot's date, so an answer is never mistaken for a live quote.
+ * Two registers, one set of numbers. The default commands translate each figure through
+ * plain.js into a sentence a beginner can act on; /details prints the figures themselves. Both
+ * read the same published cell, so they can describe the same asset differently but can never
+ * contradict each other.
+ *
+ * A missing figure is shown with the snapshot's own reason, word for word, in /details; /check
+ * leaves the line out and says where to read why. Every reply ends with the snapshot's date, so
+ * an answer is never mistaken for a live quote.
  */
 
-import { bold, pct, fixed, sig, price, compact, longDate, dayLabel, bothClocks, clockIn, ordinal } from './format.js';
+import { bold, pct, fixed, sig, price, tickPrice, compact, longDate, dayLabel, bothClocks, clockIn, ordinal } from './format.js';
 import { resolveTicker, watchlistLines } from './tickers.js';
-import { radarLines, radarCard, hasRadar } from './radar.js';
+import { radarLines, plainRadarLines, radarCard, horizonLines, hasRadar } from './radar.js';
+import {
+  read, trendPlain, strengthPlain, betaPlain, volatilityPlain, var95Plain, liquidityPlain,
+  technicalPlain, fundamentalPlain, rotationPlain, movePlain, tierPlain, pointsPlain, trapPlain,
+  gapPlain, regimePlain, stressPlain,
+} from './plain.js';
 
-export const COMMANDS = ['start', 'help', 'check', 'radar', 'regime', 'triggers', 'rotation', 'upcoming'];
+export const COMMANDS = ['start', 'help', 'check', 'details', 'radar', 'regime', 'triggers', 'rotation', 'upcoming'];
 const QUADRANTS = ['Leading', 'Weakening', 'Lagging', 'Improving'];
 const TIMING = { 'before-open': 'before the open', 'during-session': 'during the session', 'after-close': 'after the close' };
 const STATE_MARK = { normal: '🟢', elevated: '🟡', stressed: '🔴' };
@@ -56,13 +69,15 @@ export function helpLines(loaded) {
     [bold('QuantLens bot')],
     'Facts about the 30-asset QuantLens watchlist, straight from the latest daily snapshot.',
     '',
-    '/check D05 · one asset: trend regime, Decision Radar tier and stop, relative strength, beta, volatility, last move, spread, next events',
-    '/radar · the Decision Radar: the macro regime, healthy and weakest assets, dividend traps',
-    '/regime · the VIX curve, and the next FOMC decision and CPI release',
+    '/check D05 · one asset in plain English: what is happening, how healthy it is, what it risks, what is coming up',
+    '/details D05 · the same asset as exact figures: scores, relative strength, beta, volatility, VaR, trading costs, all three stops',
+    '/radar · how healthy the whole watchlist is, and any dividend traps',
+    '/regime · what the market mood is, and the next FOMC decision and CPI release',
     '/triggers · what fired in the latest snapshot',
     '/rotation · which groups lead and lag the S&P 500',
     '/upcoming · the next 30 days: macro events, closures, earnings, ex-dividends',
     '',
+    'New to this? Start with /check, and reach for /details only when you want the raw numbers.',
     'Plain-English questions work too ("how is DBS trending?"). They are answered only from the snapshot; reply to an answer to ask a follow-up.',
   ];
   if (loaded.ok) lines.push('', footer(loaded.context));
@@ -139,10 +154,124 @@ export function assetCard(asset, context, env = {}) {
   return lines;
 }
 
-function checkLines(args, context, env) {
-  if (!args) return ['Which asset? For example /check D05, /check BTC or /check TSLA.', '', ...watchlistLines(context.assets)];
+/* ------------------------------------------------------------------ */
+/* /details: the same asset, as exact figures                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The full quant card: everything assetCard prints, plus the Decision Radar's four points and
+ * all three stop horizons. This is the view that carries every N/A reason word for word.
+ */
+export function detailsCard(asset, context, env = {}) {
+  const lines = assetCard(asset, context, env);
+  const extra = horizonLines(asset, context);
+  if (!extra.length) return lines;
+  // Keep the footer (and the link under it) last: the horizons go in just above them.
+  const tail = env.SITE_URL ? 2 : 1;
+  // The block below lists the medium stop beside the other two, so the card's standalone
+  // medium line would print the same sentence twice. An N/A medium keeps its line: that one
+  // carries the snapshot's reason and is not repeated word for word below.
+  const body = lines.slice(0, -tail)
+    .filter((line) => !(typeof line === 'string' && line.startsWith('Medium stop, 3 to 6 months')));
+  return [...body, ...extra, ...lines.slice(-tail)];
+}
+
+/* ------------------------------------------------------------------ */
+/* /check: the same asset, in plain English                            */
+/* ------------------------------------------------------------------ */
+
+const sentence = (text) => (text ? `${text[0].toUpperCase()}${text.slice(1)}` : text);
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
+
+/** "15 Feb 2027, after the close, 58 trading days away" */
+function earningsWhen(earnings) {
+  const when = TIMING[earnings.timing] ?? 'time not known';
+  const days = Number.isInteger(earnings.tradingDays)
+    ? `, ${earnings.tradingDays} trading day${earnings.tradingDays === 1 ? '' : 's'} away` : '';
+  return `${longDate(earnings.date)}, ${when}${days}`;
+}
+
+/**
+ * One asset for someone who does not read charts: what is happening, how healthy it is, what it
+ * risks, what is coming up, and the price at which the case stops working. Every sentence is a
+ * figure from the snapshot put through plain.js; a figure the snapshot does not carry simply
+ * leaves its line out, and the closing line points at /details, which says why it is missing.
+ */
+export function plainCard(asset, context, env = {}) {
+  const market = MARKETS[asset.market] ?? asset.market;
+  const kind = asset.class === market ? market : `${market} ${asset.class}`;
+  const lines = [
+    [bold(asset.name)],
+    `${asset.ticker} · ${kind} · ${asset.ccy} ${price(asset.close)} on ${longDate(asset.asOf)}`
+      + `${asset.status && asset.status !== 'fresh' ? ` (${asset.status})` : ''}`,
+  ];
+  const section = (title, body) => {
+    const shown = body.filter(Boolean);
+    if (shown.length) lines.push('', [bold(title)], ...shown);
+  };
+
+  // --- What is happening ------------------------------------------------
+  const standing = [
+    rotationPlain(has(asset.rotation) ? asset.rotation.v : null),
+    strengthPlain(read(asset.rs3m), asset.rs1m ? asset.rs1m.vs : null),
+  ].filter(Boolean).join(' · ');
+  const move = asset.shock && finite(asset.shock.ret) ? movePlain(asset.shock.ret, asset.shock.z) : null;
+  const reading = [technicalPlain(read(asset.technical)), fundamentalPlain(read(asset.fundamental))].filter(Boolean);
+  section('What is happening', [
+    trendPlain(has(asset.trend) ? asset.trend.v : null),
+    standing,
+    move ? `It ${move}.` : null,
+    reading.length ? `${sentence(reading.join(', and '))}.` : null,
+  ]);
+
+  // --- Health check (V5.0) ----------------------------------------------
+  section('Health check', [tierPlain(asset.radar), pointsPlain(asset.radar), trapPlain(asset.radar)]);
+
+  // --- What it risks ----------------------------------------------------
+  const risk = [
+    betaPlain(read(asset.beta)),
+    volatilityPlain(read(asset.ewmaVol)),
+    var95Plain(read(asset.var95)),
+    liquidityPlain(read(asset.amihud)),
+  ].filter(Boolean);
+  section('What it risks', [risk.length ? `${sentence(risk.join(' · '))}.` : null]);
+
+  // --- Coming up --------------------------------------------------------
+  const coming = [];
+  if (asset.nextEarnings && asset.nextEarnings.date) {
+    coming.push(`Earnings around ${earningsWhen(asset.nextEarnings)}. Results can move the price sharply.`);
+  }
+  if (asset.nextExDividend && asset.nextExDividend.date) {
+    coming.push(`Goes ex-dividend ${asset.nextExDividend.estimated ? 'around ' : 'on '}${longDate(asset.nextExDividend.date)}.`
+      + ' You must already own it before that date to receive the payout, and the price usually drops by roughly the dividend that morning.');
+  }
+  section('Coming up', coming);
+
+  // --- Where the case breaks --------------------------------------------
+  const stop = asset.radar && asset.radar.stops ? asset.radar.stops.medium : null;
+  if (stop && typeof stop.na !== 'string' && finite(stop.initPrice)) {
+    section('Where the case breaks', [
+      `If it falls to ${asset.ccy} ${tickPrice(stop.initPrice, asset.radar.tick)} (${pct(stop.init, 1, { signed: true })} from here),`
+      + ' the 3-to-6-month case has stopped working. A line to plan around in advance, not advice.',
+      gapPlain(asset.radar.warnings),
+    ]);
+  }
+
+  lines.push('', `Exact figures and anything missing: /details ${asset.ticker}`);
+  lines.push(footer(context));
+  if (env.SITE_URL) lines.push(`${env.SITE_URL}?t=${encodeURIComponent(asset.ticker)}`);
+  return lines;
+}
+
+/* ------------------------------------------------------------------ */
+
+/** /check and /details share their argument handling; only the card differs. */
+function cardLines(args, context, env, { name, card }) {
+  if (!args) {
+    return [`Which asset? For example /${name} D05, /${name} BTC or /${name} TSLA.`, '', ...watchlistLines(context.assets)];
+  }
   const found = resolveTicker(args, context.assets);
-  if (found.asset) return assetCard(found.asset, context, env);
+  if (found.asset) return card(found.asset, context, env);
   const guess = found.suggestion ? ` Did you mean ${found.suggestion.ticker} (${found.suggestion.name})?` : '';
   return [`${found.query} isn't tracked in QuantLens.${guess}`, '', 'The watchlist:', ...watchlistLines(context.assets)];
 }
@@ -288,6 +417,104 @@ export function upcomingLines(context) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The plain-English editions of /regime, /rotation and /upcoming      */
+/*                                                                     */
+/* The detailed versions above stay exactly as they are: digest.js     */
+/* feeds them to the model, and numbers.js checks its answers against  */
+/* that same text, so the figures must survive there unchanged.        */
+/* ------------------------------------------------------------------ */
+
+export function plainRegimeLines(context) {
+  const regime = context.regime;
+  const mood = regime && regime.state ? regimePlain(regime.state) : null;
+  const lines = [[bold('What the market mood is')]];
+  if (!mood || !regime.levels || regime.status === 'unavailable') {
+    lines.push('The market-mood gauge could not be read for this snapshot.');
+  } else {
+    lines.push(`${mood.mark} ${mood.title}`, mood.meaning);
+    if (regime.inverted && Number.isInteger(regime.invertedStreak) && regime.invertedStreak > 0) {
+      lines.push(`It has stayed that way for ${regime.invertedStreak} session${regime.invertedStreak === 1 ? '' : 's'} in a row.`);
+    }
+    lines.push(`Reading of ${longDate(regime.asOf)}${regime.status === 'stale' ? ' (an older reading)' : ''}.`);
+  }
+  lines.push('');
+  for (const [kind, name] of [['fomc-decision', 'FOMC rate decision'], ['cpi', 'US CPI release']]) {
+    const next = context.events.find((event) => event.kind === kind && event.at);
+    lines.push(next ? `Next ${next.label ?? name}: ${bothClocks(next.at)}` : `No ${name} in the next 30 days of the snapshot.`);
+  }
+  lines.push('Both can move everything at once: the Fed sets the price of money, and CPI is the inflation reading it watches.');
+  if (hasRadar(context) && context.stress.state) {
+    const backdrop = stressPlain(context.stress.state);
+    if (backdrop) lines.push('', `${backdrop.mark} Wider backdrop: ${backdrop.meaning}. /radar shows what is flashing.`);
+  }
+  lines.push('', 'Background only: this changes no score, no trend and no position size.', footer(context));
+  return lines;
+}
+
+const QUADRANT_PLAIN = {
+  Leading: 'Ahead, and still gaining',
+  Weakening: 'Ahead, but losing steam',
+  Lagging: 'Behind, and still slipping',
+  Improving: 'Behind, but catching up',
+};
+
+export function plainRotationLines(context) {
+  const { groups = [] } = context.rotation;
+  const lines = [
+    [bold('Which groups lead and lag')],
+    'Each group against the S&P 500 in US dollars, over the past 3 months.',
+  ];
+  for (const quadrant of QUADRANTS) {
+    const members = groups.filter((group) => group.quadrant === quadrant).sort((a, b) => (b.rs3m ?? 0) - (a.rs3m ?? 0));
+    lines.push('', [bold(QUADRANT_PLAIN[quadrant]), members.length ? '' : ': none']);
+    for (const group of members) lines.push(`${group.group} · ${pct(group.rs3m, 1, { signed: true })} · ${group.members.join(', ')}`);
+  }
+  const unplaced = groups.filter((group) => !QUADRANTS.includes(group.quadrant));
+  if (unplaced.length) lines.push('', `No reading yet: ${unplaced.map((group) => group.group).join(', ')}`);
+  lines.push('', 'This describes the last one and three months. It is not a signal, and leading groups do not have to keep leading.', footer(context));
+  return lines;
+}
+
+/** The same events as upcomingLines, said in terms of what they mean for a holder. */
+function plainEventText(event) {
+  switch (event.kind) {
+    case 'earnings': {
+      const size = typeof event.typicalMove === 'number'
+        ? `, and usually moves about ${pct(event.typicalMove, 1)} that day` : '';
+      return `${event.ticker} reports earnings ${TIMING[event.timing] ?? 'at a time not yet known'}${size}`;
+    }
+    case 'ex-dividend':
+      return `${event.ticker} goes ex-dividend${event.estimated ? ' (estimated)' : ''}`;
+    case 'fomc-decision':
+    case 'cpi':
+    case 'fomc-minutes': {
+      if (!event.at) return event.label;
+      const sgt = clockIn(event.at, 'Asia/Singapore');
+      return `${event.label}, ${clockIn(event.at, 'America/New_York').time} ET (${sgt.weekday} ${sgt.time} SGT)`;
+    }
+    default:
+      return event.label ?? event.kind;
+  }
+}
+
+export function plainUpcomingLines(context) {
+  const lines = [[bold('What is coming up')], 'The next 30 days from the snapshot date.'];
+  if (!context.events.length) {
+    lines.push('', 'Nothing scheduled: no Fed decision, inflation reading, market closure, earnings or ex-dividend date.');
+  } else {
+    const byDate = new Map();
+    for (const event of context.events) byDate.set(event.date, [...(byDate.get(event.date) ?? []), plainEventText(event)]);
+    lines.push('');
+    for (const [day, items] of byDate) lines.push([bold(dayLabel(day)), `: ${items.join(' · ')}`]);
+  }
+  if (context.events.some((event) => event.kind === 'ex-dividend')) {
+    lines.push('', 'Ex-dividend: you must already own the shares before that date to receive the payout, and the price usually drops by roughly the dividend that morning.');
+  }
+  lines.push('Earnings dates come from company calendars and can move.', footer(context));
+  return lines;
+}
+
+/* ------------------------------------------------------------------ */
 
 /**
  * The reply to a command, as message lines.
@@ -300,12 +527,13 @@ export function runCommand(command, loaded, env = {}) {
   if (!loaded.ok) return unavailable(loaded);
   const { context } = loaded;
   const body = {
-    check: () => checkLines(command.args, context, env),
-    radar: () => [...radarLines(context), footer(context)],
-    regime: () => regimeLines(context),
+    check: () => cardLines(command.args, context, env, { name: 'check', card: plainCard }),
+    details: () => cardLines(command.args, context, env, { name: 'details', card: detailsCard }),
+    radar: () => [...plainRadarLines(context), footer(context)],
+    regime: () => plainRegimeLines(context),
     triggers: () => triggerLines(context),
-    rotation: () => rotationLines(context),
-    upcoming: () => upcomingLines(context),
+    rotation: () => plainRotationLines(context),
+    upcoming: () => plainUpcomingLines(context),
   }[command.name]();
   return [...staleLine(loaded), ...body];
 }

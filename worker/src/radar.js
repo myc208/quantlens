@@ -13,6 +13,7 @@
  */
 
 import { bold, pct, fixed, tickPrice, longDate } from './format.js';
+import { stressPlain, pillarPlain, tierLabel } from './plain.js';
 
 export const HORIZONS = Object.freeze({
   short: 'short (2 weeks to 1 month)',
@@ -118,6 +119,60 @@ export function radarLines(context) {
 }
 
 /* ------------------------------------------------------------------ */
+/* /radar in plain English                                             */
+/* ------------------------------------------------------------------ */
+
+const TIER_MEANING = {
+  Healthy: 'passed 3 or 4 of the four health checks',
+  Neutral: 'passed 2, or failed but not yet for three sessions running',
+  'Dead Money': 'passed 1 or none, for three sessions running',
+};
+
+/** The whole radar for a beginner: the backdrop, how the watchlist is doing, and the traps. */
+export function plainRadarLines(context) {
+  const lines = [[bold('How the watchlist is doing')]];
+  if (!hasRadar(context)) return [...lines, NOT_YET];
+
+  const stress = context.stress;
+  const mood = stress && stress.state ? stressPlain(stress.state) : null;
+  if (mood) {
+    lines.push(`${mood.mark} Market backdrop: ${stress.state.toLowerCase()} — ${mood.meaning}.`);
+    const flagged = PILLARS.filter(([name]) => stress.pillars[name] && stress.pillars[name].flag === true);
+    lines.push(flagged.length
+      ? `Flashing: ${flagged.map(([name]) => pillarPlain(name)).join('; ')}.`
+      : 'None of the three things we watch — the options market, lenders, or the bond market — is flashing.');
+    lines.push('When the backdrop is poor, the break levels in /check are set further away, so a normal wobble does not look like a breakdown.');
+  } else {
+    lines.push('The market backdrop could not be read for this snapshot.');
+  }
+
+  const scored = context.assets.filter((asset) => asset.radar && asset.radar.tier);
+  for (const [tier] of TIERS) {
+    const label = tierLabel(tier);
+    const members = scored.filter((asset) => asset.radar.tier === tier)
+      .sort((a, b) => b.radar.score - a.radar.score || a.ticker.localeCompare(b.ticker));
+    lines.push('', [bold(`${label.mark} ${label.name} (${members.length})`), ` · ${TIER_MEANING[tier]}`]);
+    lines.push(members.length ? members.map((asset) => asset.ticker).join(', ') : 'none');
+  }
+
+  const traps = scored.filter((asset) => asset.radar.dividendTrap);
+  lines.push('', [bold(`⚠ Possible dividend traps (${traps.length})`)]);
+  if (traps.length) {
+    lines.push(traps.map((asset) => asset.ticker).join(', '));
+    lines.push('These pay 3% or more, but the price has fallen far enough that the yield may be a warning rather than a bargain: a yield rises when the price falls.');
+  } else {
+    lines.push('None. No high-yielding asset here has fallen far enough to worry about its payout.');
+  }
+
+  lines.push(
+    '',
+    'The four health checks, on total return over the past year: is it in an uptrend, is it beating its benchmark over 3 months, is its momentum positive, and is it still close to its high?',
+    'This describes the past year. It is not a forecast, and not a list to buy or sell. /check <ticker> explains one asset; /radar is the whole list.',
+  );
+  return lines;
+}
+
+/* ------------------------------------------------------------------ */
 /* An asset's radar, for /check and the digest                          */
 /* ------------------------------------------------------------------ */
 
@@ -173,6 +228,25 @@ export function radarCard(asset, context) {
     if (line) lines.push(line);
   }
   return { lines, gaps };
+}
+
+/**
+ * All three stop horizons of one asset, for /details. Each line is the full two-stage stop, and
+ * a horizon the snapshot could not size carries its own reason word for word.
+ */
+export function horizonLines(asset, context) {
+  const radar = asset.radar;
+  if (!radar || !radar.stops) return [];
+  const body = [];
+  for (const [key, label] of Object.entries(HORIZONS)) {
+    const stop = radar.stops[key];
+    if (!stop) continue;
+    body.push(typeof stop.na === 'string' ? `${label}: N/A. ${stop.na}` : `${label}: ${stopText(stop, asset.ccy, radar.tick)}`);
+  }
+  if (!body.length) return [];
+  const stress = context.stress && context.stress.state
+    ? ` (widened ×${fixed(context.stress.multiplier, 2)} by the ${context.stress.state} regime)` : '';
+  return [[bold('Stops by horizon'), stress], ...body];
 }
 
 /** "initial −12.2% at 58.04 · breakeven +15.3% at 76.20 · trail −14.0% (56.83 today)": the digest's short form. */

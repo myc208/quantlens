@@ -7,8 +7,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCommand, runCommand, assetCard, COMMANDS } from '../src/commands.js';
-import { radarLines, radarCard, stressLines, stopLines, hasRadar, NOT_YET, HORIZONS } from '../src/radar.js';
+import { parseCommand, runCommand, assetCard, detailsCard, regimeLines, COMMANDS } from '../src/commands.js';
+import { radarLines, radarCard, stressLines, stopLines, horizonLines, hasRadar, NOT_YET, HORIZONS } from '../src/radar.js';
 import { factsDigest } from '../src/digest.js';
 import { rules } from '../src/prompt.js';
 import { unsupportedNumbers } from '../src/numbers.js';
@@ -60,8 +60,8 @@ test('/radar is a command, listed in /help', () => {
   assert.deepEqual(parseCommand('/radar@QuantLensBot'), { name: 'radar', args: '' });
 });
 
-test('/radar: the regime, every tier with its count, and the dividend traps with their reasons', () => {
-  const lines = reply('/radar');
+test('radarLines, the edition the model reads: the regime, every tier with its count, and the dividend traps with their reasons', () => {
+  const lines = plain([...radarLines(FIXTURE_V5), FOOTER]);
   assert.equal(lines[0], 'Decision Radar');
   assert.equal(lines[1], 'Macro regime: Cautious ×1.15 🟡');
   assert.ok(lines.includes('• Volatility: flagged. VIX ÷ VIX3M 1.16 (flag at 1.00 or above)'));
@@ -83,17 +83,42 @@ test('/radar: the regime, every tier with its count, and the dividend traps with
   assert.ok(!listed.some((ticker) => ticker.startsWith('^')));
 });
 
-test('/radar labels the weakest factually: no cut, sell or buy instruction', () => {
-  const text = reply('/radar').join('\n');
+test('radarLines labels the weakest factually: no cut, sell or buy instruction', () => {
+  const text = plain(radarLines(FIXTURE_V5)).join('\n');
   assert.ok(!/cut candidate/i.test(text));
   assert.ok(!/\b(cut|sell|buy|exit|trim)\b(?! or sell)/i.test(text.replace('a recommendation to buy or sell', '')), 'no instruction words outside the disclaimer');
   assert.match(text, /not a forecast or a recommendation to buy or sell/);
 });
 
+test('/radar sorts the watchlist into plain tiers and keeps the same factual rule', () => {
+  const lines = reply('/radar');
+  assert.equal(lines[0], 'How the watchlist is doing');
+  assert.ok(lines.includes('🟡 Market backdrop: cautious — one warning light is on.'));
+  assert.ok(lines.includes('Flashing: how nervous the options market is.'));
+  assert.ok(lines.includes('💚 Healthy (6) · passed 3 or 4 of the four health checks'));
+  assert.ok(lines.includes('BRK-B, C6L.SI, LLY, AJBU.SI, J69U.SI, WMT'), lines.join('\n'));
+  assert.ok(lines.includes('😐 Mixed (5) · passed 2, or failed but not yet for three sessions running'));
+  assert.ok(lines.includes('🥀 Weakest (15) · passed 1 or none, for three sessions running'));
+  assert.ok(lines.includes('⚠ Possible dividend traps (5)'));
+  assert.ok(lines.some((line) => line.startsWith('The four health checks, on total return over the past year')));
+  assert.equal(lines.at(-1), FOOTER);
+  const text = lines.join('\n');
+  for (const jargon of ['×1.15', 'VIX3M', 'score 3-4', 'Dead Money', '4/4', 'multiplier']) {
+    assert.ok(!text.includes(jargon), `/radar still says "${jargon}"`);
+  }
+  // Still no instruction words outside the disclaimer.
+  assert.ok(!/\b(cut|sell|buy|exit|trim)\b(?! or sell)/i.test(text.replace('not a list to buy or sell', '')));
+  // Every tradable asset appears in exactly one tier.
+  const tradable = FIXTURE_V5.assets.filter((asset) => asset.radar.tier).map((asset) => asset.ticker);
+  const listed = lines.filter((line) => /^[A-Z^][\w.^-]*(, |$)/.test(line) && line.includes(',')).flatMap((line) => line.split(', '));
+  for (const ticker of tradable) assert.ok(listed.includes(ticker), `${ticker} is not in any tier`);
+});
+
 test('/radar on a summary from before V5.0 says the radar is not there yet', () => {
   assert.equal(hasRadar(FIXTURE), false);
   assert.equal(hasRadar(FIXTURE_V5), true);
-  assert.deepEqual(reply('/radar', FIXTURE), ['Decision Radar', NOT_YET, 'Snapshot 22 Nov 2026 · not financial advice']);
+  assert.deepEqual(reply('/radar', FIXTURE), ['How the watchlist is doing', NOT_YET, 'Snapshot 22 Nov 2026 · not financial advice']);
+  assert.deepEqual(plain(radarLines(FIXTURE)), ['Decision Radar', NOT_YET]);
   assert.deepEqual(plain(stressLines(FIXTURE)), [NOT_YET]);
 });
 
@@ -109,27 +134,79 @@ test('the three pillars when FRED was read: values, changes, the 2-year, an olde
   assert.deepEqual(plain(stressLines(none)), ['Macro regime: not read', 'None of the three pillars could be read, so the stops carry no regime multiplier (×1.00).']);
 });
 
-test('/check D05 adds the tier, score, trap and the medium stop at tick prices', () => {
-  const lines = reply('/check D05');
+test('/details D05 adds the tier, score, trap and the medium stop at tick prices', () => {
+  const lines = reply('/details D05');
   assert.ok(lines.includes('Decision Radar: Neutral, score 2/4 · trend ✗ strength ✓ momentum ✓ drawdown ✗ · strength vs ^STI, a price index'));
   assert.ok(lines.includes('⚠ Dividend trap: yield 4.9%, 15.0% below its 52-week high'));
-  assert.ok(lines.includes('Medium stop, 3 to 6 months · regime Cautious ×1.15: initial −12.2% at SGD 58.04 · breakeven trigger +15.3% at 76.20, then raise the stop to the entry · trail −14.0% below the highest close (56.83 today)'));
+  // The standalone medium line belongs to assetCard, which digest.js feeds to the model;
+  // /details folds it into the horizons block instead (see the next test).
+  assert.ok(plain(assetCard(assetOf(FIXTURE_V5, 'D05.SI'), FIXTURE_V5, ENV)).includes(
+    'Medium stop, 3 to 6 months · regime Cautious ×1.15: initial −12.2% at SGD 58.04 · breakeven trigger +15.3% at 76.20, then raise the stop to the entry · trail −14.0% below the highest close (56.83 today)'));
   assert.equal(lines.at(-2), FOOTER);
   const before = plain(assetCard(assetOf(FIXTURE, 'D05.SI'), FIXTURE, ENV));
   assert.ok(!before.some((line) => line.startsWith('Decision Radar') || line.includes('stop')), 'a summary from before V5.0 prints the V4.0 card');
 });
 
-test('/check: a held tier, a self-benchmark, a yield with no trap, an ex-dividend warning and an index', () => {
-  const tsla = reply('/check TSLA');
+test('/details adds all three stop horizons under the card', () => {
+  const lines = reply('/details D05');
+  const heading = lines.findIndex((line) => line.startsWith('Stops by horizon'));
+  assert.ok(heading > 0, 'the horizons block is present');
+  assert.equal(lines[heading], 'Stops by horizon (widened ×1.15 by the Cautious regime)');
+  assert.ok(lines[heading + 1].startsWith('short (2 weeks to 1 month): initial −6.0% at SGD 62.17'));
+  assert.ok(lines[heading + 3].startsWith('long (1 year or more): initial −15.3% at SGD 56.02'));
+  assert.equal(lines.at(-2), FOOTER, 'the footer stays last, above the link');
+  assert.ok(lines.at(-1).startsWith('https://'));
+  // The medium stop is said once, in the block, not twice.
+  assert.equal(lines.filter((line) => line.includes('initial −12.2% at SGD 58.04')).length, 1);
+  assert.ok(!lines.some((line) => line.startsWith('Medium stop, 3 to 6 months')));
+  // Otherwise /details is the full card: it never prints less than assetCard did.
+  const base = plain(assetCard(assetOf(FIXTURE_V5, 'D05.SI'), FIXTURE_V5, ENV))
+    .filter((line) => !line.startsWith('Medium stop, 3 to 6 months'));
+  for (const line of base) assert.ok(lines.includes(line), `/details dropped: ${line}`);
+  // A summary with no stops adds nothing.
+  assert.deepEqual(horizonLines(assetOf(FIXTURE, 'D05.SI'), FIXTURE), []);
+  assert.deepEqual(detailsCard(assetOf(FIXTURE, 'D05.SI'), FIXTURE, ENV), assetCard(assetOf(FIXTURE, 'D05.SI'), FIXTURE, ENV));
+});
+
+test('a stop horizon the engine could not size keeps its reason in /details', () => {
+  const context = clone(FIXTURE_V5);
+  const asset = context.assets.find((item) => item.ticker === 'D05.SI');
+  asset.radar.stops.long = { na: 'At least 250 daily returns are needed for the one-year stop.' };
+  const lines = plain(detailsCard(asset, context, ENV));
+  assert.ok(lines.includes('long (1 year or more): N/A. At least 250 daily returns are needed for the one-year stop.'));
+});
+
+test('/details: a held tier, a self-benchmark, a yield with no trap, an ex-dividend warning and an index', () => {
+  const tsla = reply('/details TSLA');
   assert.ok(tsla.some((line) => line.startsWith('Decision Radar: Neutral (held: not yet three weak sessions), score 1/4')));
-  const voo = reply('/check VOO');
+  const voo = reply('/details VOO');
   assert.ok(voo.some((line) => line.startsWith('Decision Radar: Dead Money, score 1/4') && line.endsWith('· strength: its own 3-month return')));
-  const sia = reply('/check SIA');
+  const sia = reply('/details SIA');
   assert.ok(sia.includes('Dividend yield 5.3%: no dividend trap'));
   assert.ok(sia.includes('⚠ Ex-dividend 25 Nov 2026, in 2 trading days: the price drops about 4.1% (SGD 0.29) at the open, mechanically, toward the stop'));
-  const spx = reply('/check spx');
+  const spx = reply('/details spx');
   assert.ok(spx.includes(`Decision Radar: N/A. ${assetOf(FIXTURE_V5, '^GSPC').radar.na}`));
   assert.ok(!spx.some((line) => line.startsWith('Medium stop')));
+});
+
+test('/check turns the same radar into a health check and a break level', () => {
+  const d05 = reply('/check D05');
+  assert.equal(d05[0], 'DBS Group Holdings Ltd');
+  assert.ok(d05.includes('Health check'));
+  assert.ok(d05.includes('😐 Mixed · passed 2 of 4 health checks'));
+  assert.ok(d05.includes('Passed: beating its benchmark, positive momentum. Failed: in an uptrend, close to its high.'));
+  assert.ok(d05.some((line) => line.startsWith('⚠ Possible dividend trap:')));
+  assert.ok(d05.includes('Where the case breaks'));
+  assert.ok(d05.some((line) => line.startsWith('If it falls to SGD 58.04 (−12.2% from here), the 3-to-6-month case has stopped working.')));
+
+  const tsla = reply('/check TSLA');
+  assert.ok(tsla.some((line) => line.startsWith('😐 Mixed · passed 1 of 4 health checks, though not yet weak for three sessions running')));
+
+  // An index has no radar and no stops: those sections simply do not appear.
+  const spx = reply('/check spx');
+  assert.ok(!spx.includes('Health check'));
+  assert.ok(!spx.includes('Where the case breaks'));
+  assert.ok(spx.includes('Exact figures and anything missing: /details ^GSPC'));
 });
 
 test('the earnings-gap warning names the horizons whose stop the typical move exceeds', () => {
@@ -151,11 +228,17 @@ test('a stop the engine could not size is an N/A with its reason', () => {
   assert.ok(card.includes('Medium stop: N/A. At least 20 daily returns are needed for the EWMA volatility.'));
 });
 
-test('/regime points to the three-pillar regime when the summary has it, and keeps its V4.0 text otherwise', () => {
-  const lines = reply('/regime');
+test('regimeLines points to the three-pillar regime when the summary has it, and keeps its V4.0 text otherwise', () => {
+  const lines = plain(regimeLines(FIXTURE_V5));
   assert.ok(lines.includes('Macro regime (three pillars): Cautious ×1.15, 1 of 1 flagged · /radar for the pillars'));
   assert.ok(lines.includes("Context: the regime changes no score, trend regime or position size; its multiplier widens the Decision Radar's stops."));
-  assert.ok(reply('/regime', FIXTURE).includes('Context only: the regime changes no score, trend regime or position size.'));
+  assert.ok(plain(regimeLines(FIXTURE)).includes('Context only: the regime changes no score, trend regime or position size.'));
+});
+
+test('/regime mentions the wider backdrop in words when the summary carries it', () => {
+  const lines = reply('/regime');
+  assert.ok(lines.includes('🟡 Wider backdrop: one warning light is on. /radar shows what is flashing.'));
+  assert.ok(!reply('/regime', FIXTURE).some((line) => line.includes('Wider backdrop')), 'nothing to say before V5.0');
 });
 
 test('the digest carries the radar, the regime, and all three stops of every tradable asset', () => {
@@ -219,9 +302,9 @@ test('/radar through the webhook: one MarkdownV2 reply, and the logs hold no tok
   });
   const [message] = fetchImpl.messages();
   assert.equal(message.parse_mode, 'MarkdownV2');
-  assert.ok(message.text.startsWith('*Decision Radar*'));
-  assert.ok(message.text.includes('*Weakest · Dead Money · 0\\-1 of 4 on three sessions running \\(15\\)*'));
+  assert.ok(message.text.startsWith('*How the watchlist is doing*'));
+  assert.ok(message.text.includes('*🥀 Weakest \\(15\\)*'));
   const logged = logs.join('\n');
   assert.match(logged, /"command":"radar"/);
-  for (const secret of [TOKEN, String(CHAT), GEMINI_KEY, 'Decision Radar', '/radar']) assert.ok(!logged.includes(secret), `log leaks ${secret}`);
+  for (const secret of [TOKEN, String(CHAT), GEMINI_KEY, 'How the watchlist', '/radar']) assert.ok(!logged.includes(secret), `log leaks ${secret}`);
 });

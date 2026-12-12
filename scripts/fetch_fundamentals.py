@@ -3184,26 +3184,67 @@ def ordinal(number: int) -> str:
     return f"{number}{suffix}"
 
 
+# --- Plain English (V5.1) ---------------------------------------------------------------
+# The briefing has one reader, and they are not a quant. These maps are the only place a
+# QuantLens term becomes everyday words. The stored records (collect_triggers and
+# data/bot_context.json) keep the canonical names, so the site, the bot's /details and this
+# briefing never disagree about what happened -- only about how plainly they say it.
+TREND_PLAIN = {
+    "Uptrend": "heading up",
+    "Extended": "up fast, stretched",
+    "Pullback": "dipping",
+    "Recovering": "climbing back",
+    "Downtrend": "heading down",
+}
+# state -> (mark, the word, what it means for someone holding)
+REGIME_PLAIN = {
+    "normal": ("🟢", "calm", "traders are not paying up for protection"),
+    "elevated": ("🟡", "a bit jumpy", "traders are starting to pay up for protection"),
+    "stressed": ("🔴", "nervous",
+                 "traders are paying more to protect against the next month than the next three"),
+}
+
+
+def trend_words(regime: str | None) -> str:
+    """'Uptrend' -> 'heading up'. An unknown regime keeps whatever name it arrived with."""
+    return TREND_PLAIN.get(regime or "", regime or "")
+
+
+def move_size_words(z: float | None) -> str:
+    """How big the latest move was *for this asset*, judged against its own volatility."""
+    if z is None:
+        return "size not known"
+    size = abs(z)
+    if size < 1:
+        return "normal for it"
+    if size < 2:
+        return "bigger than usual"
+    if size < 3:
+        return "big for it"
+    return "very big for it"
+
+
 def regime_line(regime: Any, close_label: bool = False) -> str | None:
-    """The briefing's first line: the market regime from the VIX curve. None for a snapshot
-    written before V3.1 (it has no regime block at all). `close_label` names the session it
-    describes ("Friday close"), for the weekend edition."""
+    """The briefing's first line: what the options market is saying, in words.
+
+    The VIX levels themselves are not printed. They are a means, not the message, and the
+    bot's /regime and /details still carry them for anyone who wants the figures. None for a
+    snapshot written before V3.1 (it has no regime block at all). `close_label` names the
+    session it describes ("Friday close"), for the weekend edition.
+    """
     if regime is None:
         return None
     if not isinstance(regime, dict) or regime.get("status") not in {"fresh", "stale"}:
-        return "⚪ Market regime unavailable: the VIX curve could not be read"
-    vix, vix3m = regime["levels"]["vix"], regime["levels"]["vix3m"]
-    name = "Market regime"
+        return "⚪ Market mood unavailable: the gauge could not be read"
+    name = "Market mood"
     if close_label and is_iso_date(regime.get("asOf")):
-        name = f"Market regime ({WEEKDAY_FULL[date.fromisoformat(regime['asOf']).weekday()]} close)"
+        name = f"Market mood ({WEEKDAY_FULL[date.fromisoformat(regime['asOf']).weekday()]} close)"
+    mark, word, meaning = REGIME_PLAIN.get(regime["state"], ("⚪", str(regime["state"]), "no reading"))
+    line = f"{mark} {name}: {word} · {meaning}"
     if regime["state"] == "stressed":
         streak = regime["invertedStreak"] or 1
-        run = "first inverted session" if streak == 1 else f"{ordinal(streak)} session in a row"
-        line = f"🔴 {name}: stressed · VIX curve inverted (VIX {vix:.1f} above VIX3M {vix3m:.1f}), {run}"
-    else:
-        shape = "flat" if regime["ratio"] >= regime["rules"]["elevatedRatio"] else "in contango"
-        mark = "🟡" if regime["state"] == "elevated" else "🟢"
-        line = f"{mark} {name}: {regime['state']} · VIX {vix:.1f}, curve {shape} (VIX3M {vix3m:.1f})"
+        run = "first session like this" if streak == 1 else f"{ordinal(streak)} session in a row"
+        line += f", {run}"
     if regime["status"] == "stale":
         line += f" · reading of {short_date(regime['asOf'])}"
     return line
@@ -3362,10 +3403,11 @@ def big_moves(signals: list[dict[str, Any]], before: dict[str, str], weekend: bo
 
 
 def move_text(row: dict[str, Any]) -> str:
-    """'MU −13.9% (−2.6σ)', and for a move only its size made a trigger: 'AMD −13.2% (−2.1σ, beyond 10%)'."""
-    z = f"{sigma(row['zScore'])}" if row.get("zScore") is not None else "σ not known"
-    size = f", beyond {move_threshold(row) * 100:.0f}%" if beyond_size(row) and not beyond_sigma(row) else ""
-    return f"{row['ticker']} {percent(row['dailyReturn'])} ({z}{size})"
+    """'MU −13.9% (very big for it)', and when only the size made it a trigger:
+    'AMD −13.2% (bigger than usual, and past 10%)'. The σ itself is left to /details."""
+    words = move_size_words(row.get("zScore"))
+    size = f", and past {move_threshold(row) * 100:.0f}%" if beyond_size(row) and not beyond_sigma(row) else ""
+    return f"{row['ticker']} {percent(row['dailyReturn'])} ({words}{size})"
 
 
 def trend_base(state: dict[str, Any]) -> tuple[Any, Any]:
@@ -3401,7 +3443,7 @@ def trend_flips(signals: list[dict[str, Any]], before: dict[str, str], weekend: 
 
 
 def flip_text(flip: dict[str, Any]) -> str:
-    return f"{flip['ticker']} {flip['from']} → {flip['to']}"
+    return f"{flip['ticker']} {trend_words(flip['from'])} → {trend_words(flip['to'])}"
 
 
 def earnings_size(row: dict[str, Any]) -> str:
@@ -3474,10 +3516,12 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
         seen["events"].add((event["type"], event["date"]))
     for vix in by_kind["vix"]:
         if vix["change"] == "inverted":
-            lines.append(fmt.text(f"• VIX curve inverted today, day 1: VIX {vix['vix']:.1f} above VIX3M {vix['vix3m']:.1f}"))
+            lines.append(fmt.text("• Mood turned nervous today: traders began paying more to protect against "
+                                  "the next month than the next three"))
         else:
-            run = f"{vix['priorStreak']} inverted session{'s' if vix['priorStreak'] != 1 else ''}"
-            lines.append(fmt.text(f"• VIX curve no longer inverted: {vix['state']} after {run} (VIX {vix['vix']:.1f}, VIX3M {vix['vix3m']:.1f})"))
+            run = f"{vix['priorStreak']} nervous session{'s' if vix['priorStreak'] != 1 else ''}"
+            word = REGIME_PLAIN.get(vix["state"], ("", str(vix["state"]), ""))[1]
+            lines.append(fmt.text(f"• Mood settled back to {word} after {run}"))
     moves = by_kind["move"]
     if moves:
         shown = " · ".join(move_text(move) for move in moves[:BRIEFING_MAX_MOVES])
@@ -3488,7 +3532,7 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
     if flips:
         shown = " · ".join(flip_text(flip) for flip in flips[:BRIEFING_MAX_FLIPS])
         extra = f" · +{len(flips) - BRIEFING_MAX_FLIPS} more" if len(flips) > BRIEFING_MAX_FLIPS else ""
-        lines.append(fmt.text(f"• Trend flips (held two closes): {shown}{extra}"))
+        lines.append(fmt.text(f"• Trend changes (held two closes): {shown}{extra}"))
         seen["flips"] = {flip["ticker"] for flip in flips}
     for earnings in by_kind["earnings"]:
         when = TIMING_WORDS.get(earnings.get("timing") or "", "time not known")
@@ -3511,13 +3555,13 @@ def briefing_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], s
 
 
 def tally_text(rows: list[dict[str, Any]]) -> str:
-    """'6 Uptrend · 1 Pullback · 3 Recovering · 16 Downtrend': regimes with no asset are left out."""
+    """'6 heading up · 1 dipping · 3 climbing back · 16 heading down': empty regimes are left out."""
     counts = [(regime, sum(1 for row in rows if row.get("trend") == regime)) for regime in TREND_REGIMES]
-    return " · ".join(f"{count} {regime}" for regime, count in counts if count)
+    return " · ".join(f"{count} {trend_words(regime)}" for regime, count in counts if count)
 
 
 def trend_line(label: str, rows: list[dict[str, Any]], strongest_first: bool, versus: str) -> str | None:
-    """'Uptrend (3M vs S&P 500): WMT +37.0% · BRK-B +27.7% · 3 more', by 3-month relative strength.
+    """'Heading up (vs S&P 500 over 3 months): WMT +37.0% · BRK-B +27.7% · 3 more'.
 
     Uptrend lists the strongest first, Downtrend the weakest first; an asset without a
     relative strength goes last. A description of where prices stand, not a ranking to act on.
@@ -3531,7 +3575,8 @@ def trend_line(label: str, rows: list[dict[str, Any]], strongest_first: bool, ve
     parts = [f"{row['ticker']} {percent(row['relativeStrength3m'])}" if row.get("relativeStrength3m") is not None else row["ticker"] for row in shown]
     if len(members) > len(shown):
         parts.append(f"{len(members) - len(shown)} more")
-    heading = f"{label} (3M vs {versus})" if any(row.get("relativeStrength3m") is not None for row in shown) else label
+    words = trend_words(label).capitalize()
+    heading = f"{words} (vs {versus} over 3 months)" if any(row.get("relativeStrength3m") is not None for row in shown) else words
     return f"{heading}: {' · '.join(parts)}"
 
 
@@ -3654,11 +3699,11 @@ def week_ahead_sections(snapshot: dict[str, Any], signals: list[dict[str, Any]],
         for row in crypto:
             parts = [row["ticker"]]
             if row.get("dailyReturn") is not None and row.get("zScore") is not None:
-                parts.append(f"{percent(row['dailyReturn'])} ({sigma(row['zScore'])})")
+                parts.append(f"{percent(row['dailyReturn'])} ({move_size_words(row['zScore'])})")
             if row.get("trend"):
-                parts.append(row["trend"])
+                parts.append(trend_words(row["trend"]))
             if row.get("relativeStrength3m") is not None and row.get("benchmark") == "BTC-USD":
-                parts.append(f"3M vs BTC {percent(row['relativeStrength3m'])}")
+                parts.append(f"{percent(row['relativeStrength3m'])} vs Bitcoin over 3 months")
             lines.append(fmt.text(" · ".join(parts[:1]) + " " + " · ".join(parts[1:])))
     return lines
 
@@ -3684,7 +3729,7 @@ def footer_lines(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]] 
         rows = [row for row in signals if row.get("tradable") and (row.get("bucket") == "crypto" or not weekend)]
         tally = tally_text(rows)
         if tally:
-            lines.append(fmt.text(f"{'Crypto' if weekend else 'Tradable'}: {tally}"))
+            lines.append(fmt.text(f"{'Crypto' if weekend else 'Where things stand'}: {tally}"))
     assets = snapshot.get("assets", []) if isinstance(snapshot, dict) else []
     stale = [asset["ticker"] for asset in assets if asset.get("status") != "fresh"]
     fresh = f"{len(assets) - len(stale)}/{len(assets)} fresh"
@@ -3710,7 +3755,8 @@ def footer_lines(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]] 
     calendar = macro.get("calendar") if isinstance(macro, dict) else None
     if isinstance(calendar, dict) and calendar.get("note") and calendar.get("status") == "fresh":
         lines.append(fmt.text(f"⚠ {calendar['note']}"))
-    lines.append(fmt.italic("Trend regimes describe the past; they do not predict returns. Not financial advice."))
+    lines.append(fmt.italic("This describes what prices have already done. It does not predict returns, "
+                            "and it is not financial advice."))
     return lines
 
 
@@ -3743,7 +3789,7 @@ def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]
         rows = signals or []
         triggers, seen = briefing_triggers(snapshot, rows, shifts, previous, now, weekend, fmt)
         if triggers:
-            lines += ["", fmt.bold("⚡ Triggers today")] + triggers
+            lines += ["", fmt.bold("⚡ What happened today")] + triggers
         if not signals:
             lines += ["", fmt.text("Signals are unavailable in this run (the engines could not be run).")]
         if weekend:
