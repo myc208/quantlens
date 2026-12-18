@@ -97,13 +97,15 @@ test('/radar sorts the watchlist into plain tiers and keeps the same factual rul
   assert.ok(lines.includes('Flashing: how nervous the options market is.'));
   assert.ok(lines.includes('💚 Healthy (6) · passed 3 or 4 of the four health checks'));
   assert.ok(lines.includes('BRK-B, C6L.SI, LLY, AJBU.SI, J69U.SI, WMT'), lines.join('\n'));
-  assert.ok(lines.includes('😐 Mixed (5) · passed 2, or failed but not yet for three sessions running'));
-  assert.ok(lines.includes('🥀 Weakest (15) · passed 1 or none, for three sessions running'));
+  assert.ok(lines.includes('😐 Neutral (5) · passed 2, or failed but not yet for three sessions running'));
+  assert.ok(lines.includes('🥀 Weakest · Dead Money (15) · passed 1 or none, for three sessions running'));
+  assert.ok(lines.includes('When the backdrop is poor, the stops in /check are set further away, so a normal wobble does not look like a breakdown.'));
   assert.ok(lines.includes('⚠ Possible dividend traps (5)'));
   assert.ok(lines.some((line) => line.startsWith('The four health checks, on total return over the past year')));
   assert.equal(lines.at(-1), FOOTER);
   const text = lines.join('\n');
-  for (const jargon of ['×1.15', 'VIX3M', 'score 3-4', 'Dead Money', '4/4', 'multiplier']) {
+  // "Dead Money" is not jargon here: it is the tier's name on the site and in the digest.
+  for (const jargon of ['×1.15', 'VIX3M', 'score 3-4', '4/4', 'multiplier']) {
     assert.ok(!text.includes(jargon), `/radar still says "${jargon}"`);
   }
   // Still no instruction words outside the disclaimer.
@@ -189,23 +191,40 @@ test('/details: a held tier, a self-benchmark, a yield with no trap, an ex-divid
   assert.ok(!spx.some((line) => line.startsWith('Medium stop')));
 });
 
-test('/check turns the same radar into a health check and a break level', () => {
+test('/check gives the tier, score, trap and the full medium two-stage stop with its warnings (the V5.0 plan)', () => {
   const d05 = reply('/check D05');
   assert.equal(d05[0], 'DBS Group Holdings Ltd');
   assert.ok(d05.includes('Health check'));
-  assert.ok(d05.includes('😐 Mixed · passed 2 of 4 health checks'));
+  assert.ok(d05.includes('😐 Neutral: passed 2 of 4 health checks'));
   assert.ok(d05.includes('Passed: beating its benchmark, positive momentum. Failed: in an uptrend, close to its high.'));
   assert.ok(d05.some((line) => line.startsWith('⚠ Possible dividend trap:')));
-  assert.ok(d05.includes('Where the case breaks'));
-  assert.ok(d05.some((line) => line.startsWith('If it falls to SGD 58.04 (−12.2% from here), the 3-to-6-month case has stopped working.')));
+  const at = d05.indexOf('Risk boundary for a 3-to-6-month hold');
+  assert.ok(at > 0);
+  assert.deepEqual(d05.slice(at + 1, at + 5), [
+    'Stage 1 · stop: SGD 58.04, 12.2% below the last close.',
+    'Breakeven trigger: SGD 76.20, 15.3% above. If it gets there, the stop moves up to the starting price (the last close).',
+    "Stage 2 · trailing stop: 14.0% below the highest close from then on (SGD 56.83 at today's close).",
+    'Sized from how much it usually swings, with extra room because the market backdrop is cautious. A risk boundary to plan around in advance, not a forecast or advice; stops for shorter and longer holds are in /details.',
+  ]);
+  // The same levels as /details and the digest: the plain card only words them.
+  const medium = assetOf(FIXTURE_V5, 'D05.SI').radar.stops.medium;
+  for (const level of [medium.initPrice, medium.breakevenPrice, medium.trailPrice]) assert.ok(d05.join('\n').includes(tickPrice(level, 0.01)), String(level));
+  assert.ok(!/case has stopped working|break level/.test(d05.join('\n')), 'a risk boundary, not a verdict on the holding');
 
   const tsla = reply('/check TSLA');
-  assert.ok(tsla.some((line) => line.startsWith('😐 Mixed · passed 1 of 4 health checks, though not yet weak for three sessions running')));
+  assert.ok(tsla.some((line) => line.startsWith('😐 Neutral: passed 1 of 4 health checks, though not yet weak for three sessions running')));
+  const btc = reply('/check BTC');
+  assert.ok(btc.some((line) => line.startsWith('🥀 Weakest · Dead Money: passed 0 of 4 health checks')));
+
+  // An active ex-dividend warning keeps its trading days and its mechanical drop.
+  const sia = reply('/check SIA');
+  const warning = assetOf(FIXTURE_V5, 'C6L.SI').radar.warnings.find((entry) => entry.kind === 'ex-dividend');
+  assert.ok(sia.includes(`⚠ Ex-dividend on 25 Nov 2026, in ${warning.tradingDays} trading days: the price drops about 4.1% (SGD 0.29) that morning, mechanically, which brings it closer to the stop.`), sia.join('\n'));
 
   // An index has no radar and no stops: those sections simply do not appear.
   const spx = reply('/check spx');
   assert.ok(!spx.includes('Health check'));
-  assert.ok(!spx.includes('Where the case breaks'));
+  assert.ok(!spx.includes('Risk boundary for a 3-to-6-month hold'));
   assert.ok(spx.includes('Exact figures and anything missing: /details ^GSPC'));
 });
 
@@ -303,7 +322,7 @@ test('/radar through the webhook: one MarkdownV2 reply, and the logs hold no tok
   const [message] = fetchImpl.messages();
   assert.equal(message.parse_mode, 'MarkdownV2');
   assert.ok(message.text.startsWith('*How the watchlist is doing*'));
-  assert.ok(message.text.includes('*🥀 Weakest \\(15\\)*'));
+  assert.ok(message.text.includes('*🥀 Weakest · Dead Money \\(15\\)*'));
   const logged = logs.join('\n');
   assert.match(logged, /"command":"radar"/);
   for (const secret of [TOKEN, String(CHAT), GEMINI_KEY, 'How the watchlist', '/radar']) assert.ok(!logged.includes(secret), `log leaks ${secret}`);

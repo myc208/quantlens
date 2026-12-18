@@ -15,7 +15,7 @@
  * is known, and /details carries the snapshot's own reason for anything that is not.
  */
 
-import { pct, fixed } from './format.js';
+import { pct, fixed, tickPrice, longDate } from './format.js';
 
 const number = (value) => typeof value === 'number' && Number.isFinite(value);
 
@@ -142,14 +142,29 @@ const ROTATION = {
 
 export const rotationPlain = (quadrant) => ROTATION[quadrant] ?? null;
 
+const tradingDays = (count) => (Number.isInteger(count) ? `, in ${count} trading day${count === 1 ? '' : 's'}` : '');
+
 /**
- * The earnings-gap warning in plain words: the price can jump straight past the break level
- * when results land, so the level cannot be relied on over that date.
+ * The earnings-gap warning in plain words, with its date and figures: the price can jump straight
+ * past the stop when results land. Only when the radar says the typical move exceeds the stop of
+ * `horizon` (the one /check shows): a warning about the short stop alone says nothing about it.
  */
-export function gapPlain(warnings) {
+export function gapPlain(warnings, horizon = 'medium') {
   const gap = (warnings ?? []).find((warning) => warning && warning.kind === 'earnings-gap');
   if (!gap || !number(gap.typicalMove)) return null;
-  return `Careful around earnings: it typically moves ${pct(gap.typicalMove, 1)} on results day, which is further than the level above, so the price can jump straight past it instead of stopping there.`;
+  if (Array.isArray(gap.horizons) && !gap.horizons.some((entry) => entry && entry.horizon === horizon)) return null;
+  const when = gap.date ? ` around ${longDate(gap.date)}${tradingDays(gap.tradingDays)}` : '';
+  const worst = number(gap.worstMove) ? ` (the worst was ${pct(gap.worstMove, 1, { signed: true })})` : '';
+  return `⚠ Earnings${when}: it typically moves ${pct(gap.typicalMove, 1)} on results day${worst}, further than this stop, so the price can jump straight past it instead of stopping there.`;
+}
+
+/** The ex-dividend warning with its figures: the mechanical drop that morning moves the price toward the stop. */
+export function exDividendPlain(warnings) {
+  const ex = (warnings ?? []).find((warning) => warning && warning.kind === 'ex-dividend');
+  if (!ex || !ex.date) return null;
+  const amount = number(ex.amount) && ex.currency ? ` (${ex.currency} ${Number(ex.amount.toFixed(4))})` : '';
+  const drop = number(ex.drop) ? `the price drops about ${pct(ex.drop, 1)}${amount} that morning, mechanically` : 'the price drops by about the dividend that morning, mechanically';
+  return `⚠ Ex-dividend ${ex.estimated ? 'around' : 'on'} ${longDate(ex.date)}${tradingDays(ex.tradingDays)}: ${drop}, which brings it closer to the stop.`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -177,10 +192,12 @@ export function movePlain(ret, z) {
 /* The Decision Radar                                                  */
 /* ------------------------------------------------------------------ */
 
+// The same tier names as the site and the digest Gemini reads, so a tier is never called one
+// thing in /radar and another on the page; the weakest is labelled factually, never "cut".
 const TIER = {
   Healthy: ['💚', 'Healthy'],
-  Neutral: ['😐', 'Mixed'],
-  'Dead Money': ['🥀', 'Weakest'],
+  Neutral: ['😐', 'Neutral'],
+  'Dead Money': ['🥀', 'Weakest · Dead Money'],
 };
 
 const POINT = {
@@ -198,13 +215,13 @@ export function tierLabel(tier) {
   return found ? { mark: found[0], name: found[1] } : null;
 }
 
-/** "💚 Healthy · passed 4 of 4 health checks", or null when the radar is absent. */
+/** "💚 Healthy: passed 4 of 4 health checks", or null when the radar is absent. */
 export function tierPlain(radar) {
   if (!radar || !radar.tier || !number(radar.score)) return null;
   const found = TIER[radar.tier];
   if (!found) return null;
   const held = radar.held ? ', though not yet weak for three sessions running' : '';
-  return `${found[0]} ${found[1]} · passed ${radar.score} of 4 health checks${held}`;
+  return `${found[0]} ${found[1]}: passed ${radar.score} of 4 health checks${held}`;
 }
 
 /** "Passed: in an uptrend, close to its high. Failed: positive momentum." */
@@ -223,6 +240,32 @@ export function trapPlain(radar) {
   if (!radar || !radar.dividendTrap) return null;
   const yieldText = number(radar.dividendYield) ? pct(radar.dividendYield, 1) : 'a high yield';
   return `⚠ Possible dividend trap: the ${yieldText} yield looks generous, but the price has fallen far enough that the payout may be at risk rather than a bargain.`;
+}
+
+/**
+ * A two-stage stop in plain words: the initial stop, the breakeven trigger and the trail, each with
+ * its distance from the last close and its tick price, exactly as the radar computed them.
+ * Null when the stop is missing or N/A (/details then gives the reason).
+ */
+export function stopPlain(stop, ccy, tick) {
+  if (!stop || typeof stop.na === 'string') return null;
+  if (![stop.init, stop.breakeven, stop.trail, stop.initPrice, stop.breakevenPrice, stop.trailPrice].every(number)) return null;
+  return [
+    `Stage 1 · stop: ${ccy} ${tickPrice(stop.initPrice, tick)}, ${pct(Math.abs(stop.init), 1)} below the last close.`,
+    `Breakeven trigger: ${ccy} ${tickPrice(stop.breakevenPrice, tick)}, ${pct(stop.breakeven, 1)} above. If it gets there, the stop moves up to the starting price (the last close).`,
+    `Stage 2 · trailing stop: ${pct(Math.abs(stop.trail), 1)} below the highest close from then on (${ccy} ${tickPrice(stop.trailPrice, tick)} at today's close).`,
+  ];
+}
+
+const BACKDROP_ROOM = {
+  Calm: '; the market backdrop is calm, so no extra room is added',
+  Cautious: ', with extra room because the market backdrop is cautious',
+  Stressed: ', with the most room because the market backdrop is stressed',
+};
+
+/** Where the stop comes from, and what it is not. */
+export function stopBasisPlain(state) {
+  return `Sized from how much it usually swings${BACKDROP_ROOM[state] ?? ''}. A risk boundary to plan around in advance, not a forecast or advice; stops for shorter and longer holds are in /details.`;
 }
 
 /* ------------------------------------------------------------------ */

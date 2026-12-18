@@ -2,8 +2,9 @@
  * commands.js: the slash commands, answered by code from bot_context.json (no model involved).
  *
  *   /start, /help     what the bot does and how to ask
- *   /check <TICKER>   one asset in plain English: what is happening, its health check, what it
- *                     risks, what is coming up, and where the case breaks
+ *   /check <TICKER>   one asset in plain English: what is happening, its health check (the radar
+ *                     tier, score and dividend trap), what it risks, what is coming up, and its
+ *                     risk boundary: the medium two-stage stop, with its active warnings
  *   /details <TICKER> the same asset as exact figures: both scores, relative strength, beta,
  *                     EWMA volatility, VaR, spread, Amihud, traded value, the Decision Radar's
  *                     four points and all three stop horizons
@@ -23,13 +24,13 @@
  * an answer is never mistaken for a live quote.
  */
 
-import { bold, pct, fixed, sig, price, tickPrice, compact, longDate, dayLabel, bothClocks, clockIn, ordinal } from './format.js';
+import { bold, pct, fixed, sig, price, compact, longDate, dayLabel, bothClocks, clockIn, ordinal } from './format.js';
 import { resolveTicker, watchlistLines } from './tickers.js';
 import { radarLines, plainRadarLines, radarCard, horizonLines, hasRadar } from './radar.js';
 import {
   read, trendPlain, strengthPlain, betaPlain, volatilityPlain, var95Plain, liquidityPlain,
   technicalPlain, fundamentalPlain, rotationPlain, movePlain, tierPlain, pointsPlain, trapPlain,
-  gapPlain, regimePlain, stressPlain,
+  gapPlain, exDividendPlain, stopPlain, stopBasisPlain, regimePlain, stressPlain,
 } from './plain.js';
 
 export const COMMANDS = ['start', 'help', 'check', 'details', 'radar', 'regime', 'triggers', 'rotation', 'upcoming'];
@@ -193,7 +194,9 @@ function earningsWhen(earnings) {
 
 /**
  * One asset for someone who does not read charts: what is happening, how healthy it is, what it
- * risks, what is coming up, and the price at which the case stops working. Every sentence is a
+ * risks, what is coming up, and its risk boundary for a 3-to-6-month hold (the radar's medium
+ * two-stage stop: initial stop, breakeven trigger and trail, with its ex-dividend and
+ * earnings-gap warnings, as the V5.0 plan asks of /check). Every sentence is a
  * figure from the snapshot put through plain.js; a figure the snapshot does not carry simply
  * leaves its line out, and the closing line points at /details, which says why it is missing.
  */
@@ -247,13 +250,15 @@ export function plainCard(asset, context, env = {}) {
   }
   section('Coming up', coming);
 
-  // --- Where the case breaks --------------------------------------------
-  const stop = asset.radar && asset.radar.stops ? asset.radar.stops.medium : null;
-  if (stop && typeof stop.na !== 'string' && finite(stop.initPrice)) {
-    section('Where the case breaks', [
-      `If it falls to ${asset.ccy} ${tickPrice(stop.initPrice, asset.radar.tick)} (${pct(stop.init, 1, { signed: true })} from here),`
-      + ' the 3-to-6-month case has stopped working. A line to plan around in advance, not advice.',
-      gapPlain(asset.radar.warnings),
+  // --- Risk boundary: the medium two-stage stop and its warnings (V5.0) ---
+  const radar = asset.radar;
+  const levels = radar && radar.stops ? stopPlain(radar.stops.medium, asset.ccy, radar.tick) : null;
+  if (levels) {
+    section('Risk boundary for a 3-to-6-month hold', [
+      ...levels,
+      stopBasisPlain(context.stress && context.stress.state),
+      exDividendPlain(radar.warnings),
+      gapPlain(radar.warnings, 'medium'),
     ]);
   }
 

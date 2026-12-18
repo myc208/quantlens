@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import {
   read, trendPlain, benchmarkName, strengthPlain, betaPlain, volatilityPlain, var95Plain,
   liquidityPlain, technicalPlain, fundamentalPlain, rotationPlain, movePlain, tierPlain,
-  tierLabel, pointsPlain, trapPlain, gapPlain, regimePlain, stressPlain, pillarPlain, POINT_ORDER,
+  tierLabel, pointsPlain, trapPlain, gapPlain, exDividendPlain, stopPlain, stopBasisPlain, regimePlain, stressPlain,
+  pillarPlain, POINT_ORDER,
 } from '../src/plain.js';
 import { COMMITTED } from './helpers.mjs';
 
@@ -108,22 +109,26 @@ test('rotation quadrants are said as position and direction', () => {
   }
 });
 
-test('the earnings-gap warning says the break level can be jumped', () => {
-  const text = gapPlain([{ kind: 'earnings-gap', typicalMove: 0.0912, horizons: [{ horizon: 'medium' }] }]);
-  assert.ok(text.startsWith('Careful around earnings:'));
-  assert.ok(text.includes('9.1%'));
+test('the earnings-gap warning gives its date and figures, and only for the stop on screen', () => {
+  const gap = { kind: 'earnings-gap', date: '2026-12-02', tradingDays: 7, typicalMove: 0.0912, worstMove: -0.172, horizons: [{ horizon: 'short' }, { horizon: 'medium' }] };
+  assert.equal(gapPlain([gap]), '⚠ Earnings around 2 Dec 2026, in 7 trading days: it typically moves 9.1% on results day (the worst was −17.2%), further than this stop, so the price can jump straight past it instead of stopping there.');
+  assert.equal(gapPlain([{ ...gap, horizons: [{ horizon: 'short' }] }]), null, 'a gap beyond the short stop alone says nothing about the medium one');
+  assert.match(gapPlain([{ ...gap, horizons: [{ horizon: 'short' }] }], 'short'), /^⚠ Earnings around 2 Dec 2026/);
+  assert.equal(gapPlain([{ kind: 'earnings-gap', typicalMove: 0.05 }]), '⚠ Earnings: it typically moves 5.0% on results day, further than this stop, so the price can jump straight past it instead of stopping there.');
   assert.equal(gapPlain([{ kind: 'ex-dividend', drop: 0.04 }]), null, 'only the earnings gap');
   assert.equal(gapPlain([{ kind: 'earnings-gap' }]), null, 'no figure, no sentence');
   assert.equal(gapPlain([]), null);
   assert.equal(gapPlain(undefined), null);
 });
 
-test('the radar tier is a mark, a word and a count of checks passed', () => {
-  assert.equal(tierPlain({ tier: 'Healthy', score: 4 }), '💚 Healthy · passed 4 of 4 health checks');
-  assert.equal(tierPlain({ tier: 'Dead Money', score: 0 }), '🥀 Weakest · passed 0 of 4 health checks');
+test('the radar tier keeps the site\'s names, with a mark and a count of checks passed', () => {
+  assert.equal(tierPlain({ tier: 'Healthy', score: 4 }), '💚 Healthy: passed 4 of 4 health checks');
+  assert.equal(tierPlain({ tier: 'Dead Money', score: 0 }), '🥀 Weakest · Dead Money: passed 0 of 4 health checks');
   assert.equal(tierPlain({ tier: 'Neutral', score: 1, held: true }),
-    '😐 Mixed · passed 1 of 4 health checks, though not yet weak for three sessions running');
+    '😐 Neutral: passed 1 of 4 health checks, though not yet weak for three sessions running');
   assert.deepEqual(tierLabel('Healthy'), { mark: '💚', name: 'Healthy' });
+  assert.deepEqual(tierLabel('Neutral'), { mark: '😐', name: 'Neutral' });
+  assert.deepEqual(tierLabel('Dead Money'), { mark: '🥀', name: 'Weakest · Dead Money' });
   assert.equal(tierLabel('nonsense'), null);
   for (const radar of [null, undefined, {}, { na: 'no radar' }, { tier: 'Healthy' }]) {
     assert.equal(tierPlain(radar), null, JSON.stringify(radar));
@@ -184,4 +189,35 @@ test('every figure in the committed snapshot has words, or is left out', () => {
     if (asset.rotation && asset.rotation.v) assert.ok(rotationPlain(asset.rotation.v), `${asset.ticker} rotation ${asset.rotation.v}`);
     if (asset.radar && asset.radar.tier) assert.ok(tierPlain(asset.radar), `${asset.ticker} tier ${asset.radar.tier}`);
   }
+});
+
+test('the two-stage stop in words: all three stages, each as a distance and a tick price', () => {
+  const stop = { init: -0.122, breakeven: 0.1526, trail: -0.1403, initPrice: 58.04, breakevenPrice: 76.2, trailPrice: 56.83 };
+  assert.deepEqual(stopPlain(stop, 'SGD', 0.01), [
+    'Stage 1 · stop: SGD 58.04, 12.2% below the last close.',
+    'Breakeven trigger: SGD 76.20, 15.3% above. If it gets there, the stop moves up to the starting price (the last close).',
+    "Stage 2 · trailing stop: 14.0% below the highest close from then on (SGD 56.83 at today's close).",
+  ]);
+  assert.equal(stopPlain({ ...stop, initPrice: 0.975, breakevenPrice: 1.15, trailPrice: 0.96 }, 'SGD', 0.005)[0], 'Stage 1 · stop: SGD 0.975, 12.2% below the last close.');
+  for (const missing of [null, undefined, { na: 'At least 20 daily returns are needed.' }, { ...stop, trailPrice: null }]) {
+    assert.equal(stopPlain(missing, 'SGD', 0.01), null, JSON.stringify(missing));
+  }
+});
+
+test('the stop says where it comes from and that it is not advice, in the backdrop\'s words', () => {
+  assert.equal(stopBasisPlain('Calm'), 'Sized from how much it usually swings; the market backdrop is calm, so no extra room is added. A risk boundary to plan around in advance, not a forecast or advice; stops for shorter and longer holds are in /details.');
+  assert.match(stopBasisPlain('Cautious'), /^Sized from how much it usually swings, with extra room because the market backdrop is cautious\./);
+  assert.match(stopBasisPlain('Stressed'), /with the most room because the market backdrop is stressed\./);
+  assert.match(stopBasisPlain(null), /^Sized from how much it usually swings\. A risk boundary/);
+  for (const state of ['Calm', 'Cautious', 'Stressed', null]) assert.ok(!/×|multiplier/.test(stopBasisPlain(state)), 'no multiplier jargon');
+});
+
+test('the ex-dividend warning keeps its trading days and the mechanical drop', () => {
+  const ex = { kind: 'ex-dividend', date: '2026-11-25', tradingDays: 2, estimated: false, amount: 0.29, drop: 0.0415, currency: 'SGD' };
+  assert.equal(exDividendPlain([ex]), '⚠ Ex-dividend on 25 Nov 2026, in 2 trading days: the price drops about 4.2% (SGD 0.29) that morning, mechanically, which brings it closer to the stop.');
+  assert.match(exDividendPlain([{ ...ex, estimated: true, tradingDays: 1 }]), /^⚠ Ex-dividend around 25 Nov 2026, in 1 trading day:/);
+  assert.match(exDividendPlain([{ ...ex, drop: null, amount: null }]), /the price drops by about the dividend that morning, mechanically/);
+  assert.equal(exDividendPlain([{ kind: 'earnings-gap', typicalMove: 0.1 }]), null);
+  assert.equal(exDividendPlain([]), null);
+  assert.equal(exDividendPlain(undefined), null);
 });

@@ -141,7 +141,7 @@ export function plainRadarLines(context) {
     lines.push(flagged.length
       ? `Flashing: ${flagged.map(([name]) => pillarPlain(name)).join('; ')}.`
       : 'None of the three things we watch — the options market, lenders, or the bond market — is flashing.');
-    lines.push('When the backdrop is poor, the break levels in /check are set further away, so a normal wobble does not look like a breakdown.');
+    lines.push('When the backdrop is poor, the stops in /check are set further away, so a normal wobble does not look like a breakdown.');
   } else {
     lines.push('The market backdrop could not be read for this snapshot.');
   }
