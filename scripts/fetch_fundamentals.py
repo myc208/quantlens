@@ -277,9 +277,11 @@ FRED_MAX_BYTES = 2_000_000
 # Index ETF (dividend-adjusted, unlike ^STI). US and London assets use VOO, already in the watchlist.
 BENCHMARK_SYMBOLS = {"ES3.SI": {"name": "SPDR Straits Times Index ETF", "market": "SG", "currency": "SGD"}}
 BENCHMARK_KEYS = ["name", "market", "currency", "status", "asOf", "source", "note", "series"]
-BENCHMARK_PERIOD = "1y"
+# V5.2: five years, as long as the asset history, so the radar's track record can score the strength
+# point of SGX assets on every replayed day (with one year it started only this year).
+BENCHMARK_PERIOD = "5y"
 BENCHMARK_MIN_ROWS = 100
-BENCHMARK_MAX_ROWS = 400
+BENCHMARK_MAX_ROWS = 1400        # five years of SGX sessions is about 1,250 rows
 BENCHMARK_STALE_LIMIT_DAYS = 5
 
 # Macro calendar (V3.2): FOMC decisions and minutes, US CPI releases and market holidays, kept by
@@ -2099,7 +2101,7 @@ def unavailable_benchmark(spec: dict[str, str], note: str) -> dict[str, Any]:
 
 
 def fetch_benchmark(symbol: str, spec: dict[str, str], settings: argparse.Namespace, now_utc: datetime) -> dict[str, Any]:
-    """A year of completed, dividend-adjusted daily closes: one request."""
+    """Five years of completed, dividend-adjusted daily closes (V5.2; a year before): one request."""
     deadline = time.monotonic() + settings.macro_timeout
     frame = with_retry(f"{symbol} benchmark", lambda: fetch_history(symbol, BENCHMARK_PERIOD, "1d", settings.request_timeout),
                        settings.max_retries, settings.retry_delay, deadline)
@@ -4150,10 +4152,12 @@ def build_bot_context(snapshot_path: Path, previous: dict[str, Any] | None, now:
             "Triggers use the Telegram briefing's rules against the previous snapshot; an empty list means a quiet day.",
             "Decision Radar tiers describe the last year on total return, and its stops are volatility-sized risk boundaries "
             "at the last close: neither is a forecast or a recommendation.",
+            "radarRecord is what followed past tiers and past stops on this watchlist: a record of the past, not a forecast.",
         ],
         "units": BOT_CONTEXT_UNITS,
         "regime": engine.get("regime"),
         "stress": engine.get("stress"),
+        "radarRecord": engine.get("radarRecord") or {"na": "The Decision Radar was not replayed in this run."},
         "events": bot_context_events(snapshot, signals, now),
         "triggers": triggers,
         "rotation": engine.get("rotation"),
@@ -4167,11 +4171,12 @@ def validate_bot_context(context: Any, snapshot: dict[str, Any] | None = None) -
     if not isinstance(context, dict):
         return ["the agent context must be an object"]
     errors: list[str] = []
-    expected = ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "events", "triggers", "rotation", "assets"]
-    # A file written before V5.0 (no macro stress, no radar) stays valid until the next run replaces it;
-    # every file built from now on has both.
-    legacy = "stress" not in context and list(context) == [key for key in expected if key != "stress"]
-    if list(context) != expected and not legacy:
+    expected = ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "radarRecord", "events", "triggers", "rotation", "assets"]
+    # A file written before V5.0 (no macro stress, no radar) or before V5.2 (no radar track record) stays
+    # valid until the next run replaces it; every file built from now on has all three.
+    before_v52 = [key for key in expected if key != "radarRecord"]
+    legacy = "stress" not in context and list(context) == [key for key in before_v52 if key != "stress"]
+    if list(context) not in (expected, before_v52) and not legacy:
         return [f"the agent context must have exactly {expected}, in that order"]
     if context["schema"] != BOT_CONTEXT_SCHEMA:
         errors.append(f"schema must be {BOT_CONTEXT_SCHEMA}")
@@ -4213,6 +4218,8 @@ def validate_bot_context(context: Any, snapshot: dict[str, Any] | None = None) -
     if not legacy and not (isinstance(stress, dict) and stress.get("state") in BOT_CONTEXT_STRESS_STATES and is_finite_number(stress.get("multiplier"))
             and isinstance(stress.get("pillars"), dict) and list(stress["pillars"]) == STRESS_PILLARS):
         errors.append("stress must hold a state, a multiplier and the three pillars")
+    if "radarRecord" in context:
+        errors.extend(validate_radar_record(context["radarRecord"]))
     if not all(isinstance(trigger, dict) and trigger.get("kind") in TRIGGER_KINDS for trigger in context["triggers"]):
         errors.append("every trigger needs a known kind")
     if snapshot is not None:
@@ -4221,6 +4228,26 @@ def validate_bot_context(context: Any, snapshot: dict[str, Any] | None = None) -
         tickers = [asset.get("ticker") for asset in snapshot.get("assets", []) if isinstance(asset, dict)]
         if [asset.get("ticker") for asset in context["assets"] if isinstance(asset, dict)] != tickers:
             errors.append("the agent context must list the snapshot's assets in the same order")
+    return errors
+
+
+def validate_radar_record(record: Any) -> list[str]:
+    """The radar's track record (V5.2): an N/A reason, or the three tiers and the three horizons, with
+    every rate a share between 0 and 1 (or null when nothing was there to count)."""
+    if isinstance(record, dict) and set(record) == {"na"}:
+        return [] if isinstance(record["na"], str) and record["na"].strip() else ["radarRecord needs an N/A reason"]
+    if not isinstance(record, dict) or not isinstance(record.get("tiers"), dict) or set(record["tiers"]) != BOT_CONTEXT_TIERS:
+        return ["radarRecord must hold the three tiers or an N/A reason"]
+    stops = record.get("stops")
+    if not isinstance(stops, dict) or list(stops) != ["short", "medium", "long"]:
+        return ["radarRecord.stops must hold short, medium and long"]
+    errors = []
+    shares = [(f"tiers.{tier}.upShare", band.get("upShare")) for tier, band in record["tiers"].items() if isinstance(band, dict)]
+    shares += [(f"stops.{name}.{key}", stop.get(key)) for name, stop in stops.items() if isinstance(stop, dict)
+               for key in ("hitShare", "recoveredShare", "armedShare")]
+    for where, value in shares:
+        if value is not None and not (is_finite_number(value) and 0 <= value <= 1):
+            errors.append(f"radarRecord.{where} must be a share between 0 and 1")
     return errors
 
 

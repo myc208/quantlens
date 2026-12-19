@@ -815,6 +815,20 @@ const ENTRIES = {
     healthy: 'A stop well clear of the asset\'s typical earnings-day move.',
     risky: 'A gap (earnings, ex-dividend, news) can open beyond any stop, and an order can fill below it. A risk boundary, not a prediction or advice.',
   },
+  radarRecord: {
+    term: 'Radar track record',
+    what: 'What followed past days in each health tier on this asset: the average total return over the next 63 sessions (about three months) after Healthy, Neutral and Dead Money days, against its average day, with the rank IC of the score. Every past tier is recomputed from the history up to that day.',
+    why: 'It shows whether a tier has told you anything about the next three months here, so a description is never mistaken for a prediction. Across the watchlist it has not: Dead Money days were followed by slightly better returns than Healthy ones.',
+    healthy: 'There is no good or bad value: it is a record of the past, published so it can be checked.',
+    risky: 'Overlapping three-month windows share days, so five years hold only about 15 independent periods per asset, and the watchlist was chosen today with hindsight.',
+  },
+  stopRecord: {
+    term: 'Stop track record',
+    what: 'Each horizon\'s two-stage stop entered at every past close, at that day\'s volatility, and followed on closes for its hold (1, 6 or 12 months): how often the initial stop was hit, how often the breakeven trigger was reached, and how often a stopped-out price was back above the exit by the end.',
+    why: 'A stop that ordinary swings take out most of the time is a cost, not protection. This shows how often each horizon was hit here, and how often the price came back.',
+    healthy: 'Rarely hit, and the stop-outs were mostly lasting falls.',
+    risky: 'Often hit and often recovered: the stop was inside the asset\'s normal noise. Replayed at ×1.00 and on closes, so intraday lows and gaps are not counted.',
+  },
   stopLong: {
     term: 'Two-stage stop, long horizon',
     what: 'For a hold of a year or more: an initial stop 2.5 × the daily EWMA volatility × √21 × the macro multiplier below the last close (at least 12%, at most 25%). After a rise of 1.5 × that distance, the stop moves to the entry and then trails 1.25 × the distance below the highest close.',

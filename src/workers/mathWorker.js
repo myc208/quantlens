@@ -20,8 +20,9 @@
 import { runMonteCarlo } from '../engines/monteCarloEngine.js';
 import { analyzePortfolio, sampleFrontier } from '../engines/portfolioEngine.js';
 import { backtestWatchlist } from '../engines/backtestEngine.js';
+import { radarRecordWatchlist } from '../engines/radarRecordEngine.js';
 
-export const JOB_TYPES = Object.freeze(['monteCarlo', 'portfolio', 'backtest', 'ping']);
+export const JOB_TYPES = Object.freeze(['monteCarlo', 'portfolio', 'backtest', 'radarRecord', 'ping']);
 
 /**
  * Run one job synchronously.
@@ -29,6 +30,8 @@ export const JOB_TYPES = Object.freeze(['monteCarlo', 'portfolio', 'backtest', '
  * monteCarlo  payload: the arguments of runMonteCarlo
  * portfolio   payload: the arguments of analyzePortfolio, plus optional
  *             { frontierSamples, frontierSeed }; returns { analysis, frontier }
+ * radarRecord payload: the arguments of radarRecordWatchlist (V5.2): the Decision Radar
+ *             replayed over the stored years
  * ping        returns { pong: true } (used by tests and health checks)
  */
 export function handleRequest(type, payload) {
@@ -37,6 +40,8 @@ export function handleRequest(type, payload) {
       return runMonteCarlo(payload);
     case 'backtest':
       return backtestWatchlist(payload);
+    case 'radarRecord':
+      return radarRecordWatchlist(payload);
     case 'portfolio': {
       const analysis = analyzePortfolio(payload);
       const riskFree = payload.riskFree && typeof payload.riskFree.yield === 'number' ? payload.riskFree.yield : null;

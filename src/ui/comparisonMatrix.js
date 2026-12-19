@@ -54,10 +54,12 @@ const SECTIONS = Object.freeze([
     note: 'The last year on total return, and volatility-sized stops at the last close: neither is a forecast or advice',
     rows: [
       { id: 'healthTier', lead: true },
+      { id: 'radarRecord', label: 'What followed this tier (backtest)' },
       { id: 'healthScore' },
       { id: 'dividendTrap' },
       { id: 'trailingYield', pro: true },
       { id: 'stopPlanner', kind: 'planner' },
+      { id: 'stopRecord', label: 'Medium stop hit within 6 months (backtest)' },
     ],
   },
   {
@@ -304,6 +306,16 @@ export function mountComparisonMatrix(root, app) {
         const own = meta.byLabel[meta.label];
         return sub(`After ${own.count} ${meta.label} days, ${meta.horizon} sessions ahead · ${h.signedPercent(meta.base.mean, 1)} on all ${meta.base.count} days`);
       }
+      case 'radarRecord': {
+        const own = meta.byTier[meta.tier];
+        return sub(`After ${own.count} ${meta.tier} days, ${meta.horizon} sessions ahead · ${h.signedPercent(meta.base.mean, 1)} on all ${meta.base.count} days${meta.meaningful ? '' : ' · no reliable link'}`);
+      }
+      case 'stopRecord': {
+        const medium = meta.stops.medium;
+        const others = ['short', 'long'].filter((name) => meta.stops[name] && meta.stops[name].entries >= 30)
+          .map((name) => `${name} ${h.formatPercent(meta.stops[name].hitShare, 0)}`).join(' · ');
+        return sub(`${isNum(medium.recoveredShare) ? `${h.formatPercent(medium.recoveredShare, 0)} of those were back above the exit by the end` : 'Never stopped out'}${others ? ` · ${others}` : ''}`);
+      }
       case 'price':
         return `<span class="cell__sub">${deltaMarkup(meta.changePct)} ${meta.live ? 'live' : `close ${esc(h.shortDate(asset.quote.asOf))}`}</span>`;
       case 'fundamentalScore':
@@ -440,7 +452,8 @@ export function mountComparisonMatrix(root, app) {
   function metricCell(section, row, asset, state, comparison) {
     const metric = app.trace(asset.ticker, row.id);
     if (!metric) {
-      const pending = (row.id === 'regimeRecord' || row.id === 'scoreBacktest') && app.backtest().status !== 'error';
+      const pending = ((row.id === 'regimeRecord' || row.id === 'scoreBacktest') && app.backtest().status !== 'error')
+        || ((row.id === 'radarRecord' || row.id === 'stopRecord') && app.radarRecord().status !== 'error');
       return `<td><div class="cell cell--static cell--na"><span class="cell__value">${pending ? '<span class="cell__sub">Replaying past days in the background…</span>' : '–'}</span></div></td>`;
     }
     const label = rowLabel(row);
@@ -1243,7 +1256,7 @@ export function mountComparisonMatrix(root, app) {
       || next.currency !== previous.currency || next.mode !== previous.mode
       || next.account !== previous.account || next.live.fx !== previous.live.fx
       || next.warnings !== previous.warnings || next.range !== previous.range
-      || next.compute.backtest !== previous.compute.backtest;
+      || next.compute.backtest !== previous.compute.backtest || next.compute.radarRecord !== previous.compute.radarRecord;
     // The matrix is only rebuilt while it is the visible view; otherwise it is marked stale
     // and rebuilt once when the user comes back to it.
     if (next.view !== 'compare') {

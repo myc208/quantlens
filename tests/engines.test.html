@@ -198,6 +198,7 @@
     import * as rotations from '../src/engines/rotationEngine.js';
     import * as stress from '../src/engines/stressEngine.js';
     import * as radar from '../src/engines/radarEngine.js';
+    import * as radarRecord from '../src/engines/radarRecordEngine.js';
     import { plotPoints } from '../src/ui/rotationView.js';
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
     import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK } from '../src/ui/leaderboardView.js';
@@ -4916,6 +4917,95 @@
     const linePrices = (count, start, end) => Array.from({ length: count }, (_, i) => start + ((end - start) * i) / (count - 1));
     const flatBenchmark = (count = 400, price = 100) => ({ ticker: 'BENCH', name: 'BENCH', series: { dates: isoDates(count, RADAR_START), close: flatPrices(count, price) }, totalReturn: true, fallback: false });
     const CALM = { state: 'Calm', multiplier: 1, asOf: '2026-11-20' };
+
+    /* ================================================================== */
+    /* V5.2: the Decision Radar's track record                             */
+    /* ================================================================== */
+
+    suite('radar track record: what followed each tier, and how the stops fared', () => {
+      const medium = (distance) => ({ initPct: -distance, breakevenPct: 1.25 * distance, trailPct: -1.15 * distance, distance });
+      test('a stop is hit at stage one when a close reaches it, and the recovery is measured at the end of the hold', () => {
+        const closes = [100, 98, 92, 95, 105];                       // 8% stop at 92
+        const result = radarRecord.replayStop(closes, 0, 4, medium(0.08));
+        expect([result.stage, result.exit, result.armed, result.recovered]).toEqual([1, 2, false, true]);
+        expect(result.exitReturn).toBeCloseTo(-0.08, 1e-12);
+        expect(radarRecord.replayStop([100, 98, 92, 90, 85], 0, 4, medium(0.08)).recovered).toBeFalse();
+      });
+      test('the breakeven trigger raises the stop to the entry, then it trails the highest close', () => {
+        const armedThenEntry = radarRecord.replayStop([100, 111, 104, 99.5, 120], 0, 4, medium(0.08));   // trigger at 110
+        expect([armedThenEntry.stage, armedThenEntry.exit, armedThenEntry.armed]).toEqual([2, 3, true]);
+        const trailed = radarRecord.replayStop([100, 111, 130, 125, 118], 0, 4, medium(0.08));           // trail 9.2% below 130 = 118.04
+        expect([trailed.stage, trailed.exit]).toEqual([2, 4]);
+        const open = radarRecord.replayStop([100, 101, 99, 102, 103], 0, 4, medium(0.08));
+        expect([open.stage, open.armed, open.recovered]).toEqual([0, false, null]);
+        expect(open.endReturn).toBeCloseTo(0.03, 1e-12);
+      });
+      test('a steady slide is Dead Money on every replayed day, and its stops are hit', () => {
+        const slide = radarAsset({ closes: linePrices(700, 300, 150) });
+        const record = radarRecord.radarRecordAsset(slide, flatBenchmark(700));
+        expect(record.days).toBeGreaterThan(300);
+        expect(record.byTier['Dead Money'].count).toBe(record.days);
+        expect(record.byTier.Healthy.count).toBe(0);
+        expect(record.byTier['Dead Money'].mean < 0).toBeTrue();
+        expect(record.stops.short.entries).toBeGreaterThan(0);
+        const metrics = radarRecord.radarRecordMetrics(slide, record, 'Dead Money');
+        for (const metric of Object.values(metrics)) expect(tracer.validateTrace(metric)).toEqual([]);
+        expect(metrics.radarRecord.status).toBe('ok');
+        expect(metrics.radarRecord.trace.interpretation.caveat).toMatch(/not a forecast/);
+        expect(radarRecord.radarRecordMetrics(slide, record, 'Healthy').radarRecord.naReason).toMatch(/Only 0 of the \d+ replayed days were Healthy/);
+      });
+      test('a short history reports nothing, with the reason', () => {
+        const young = radarAsset({ closes: linePrices(260, 100, 120) });
+        const record = radarRecord.radarRecordAsset(young, flatBenchmark(260));
+        const metrics = radarRecord.radarRecordMetrics(young, record, 'Healthy');
+        expect(metrics.radarRecord.status).toBe('na');
+        expect(metrics.radarRecord.naReason).toMatch(/at least 120 are needed/);
+        expect(metrics.stopRecord.status).toBe('na');
+      });
+      test('real snapshot, through the worker: every replay ends on today\'s live tier, and nothing in it is advice', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const result = mathWorker.handleRequest('radarRecord', { assets: snapshot.assets, benchmarks: snapshot.benchmarks });
+        let replayed = 0;
+        for (const asset of snapshot.assets) {
+          const record = result.byTicker[asset.ticker];
+          if (asset.assetClass === 'index') {
+            expect(record === undefined).toBeTrue();
+            continue;
+          }
+          const benchmark = radar.radarBenchmark(asset, snapshot);
+          const live = radar.analyzeRadar(asset, { benchmark, stress: CALM }).metrics.healthTier;
+          if (live.status === 'ok' && record.lastTier !== null) {
+            expect(record.lastTier).toBe(live.value);
+            replayed += 1;
+          }
+          for (const metric of Object.values(record.metrics)) {
+            expect(tracer.validateTrace(metric)).toEqual([]);
+            expect(JSON.stringify(metric).match(/\b(BUY|SELL)\b/)).toBeNull();
+          }
+        }
+        expect(replayed).toBeGreaterThan(15);
+        const { summary } = result;
+        expect(summary.assets).toBeGreaterThan(15);
+        for (const name of radar.RADAR_HORIZONS) {
+          expect(summary.stops[name].hitShare >= 0 && summary.stops[name].hitShare <= 1).toBeTrue();
+          expect(summary.stops[name].entries).toBeGreaterThan(1000);
+        }
+        expect(Object.keys(summary.tiers)).toEqual(['Healthy', 'Neutral', 'Dead Money']);
+        expect(storeModule.COMPUTE_JOBS).toContain('radarRecord');
+        expect(mathWorker.JOB_TYPES).toContain('radarRecord');
+      });
+      test('the bot context carries the same pooled record', async () => {
+        const raw = await rawSnapshot();
+        const context = await (await fetch('../data/bot_context.json', { cache: 'no-store' })).json();
+        if (!context.radarRecord || context.asOf !== raw.generatedAt) return;   // written before V5.2
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const { summary } = radarRecord.radarRecordWatchlist({ assets: snapshot.assets, benchmarks: snapshot.benchmarks });
+        expect(context.radarRecord.assets).toBe(summary.assets);
+        expect(context.radarRecord.tiers['Dead Money'].days).toBe(summary.tiers['Dead Money'].count);
+        expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(4)), 1e-6);
+      });
+    });
 
     suite('decision radar: the health score, point by point', () => {
       test('a steady climb near its high earns all four points and is Healthy', () => {

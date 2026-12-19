@@ -104,7 +104,7 @@ const TONE_WORDS = { healthy: 'healthy', neutral: 'neutral', caution: 'caution',
 const MULTIPLE_IDS = new Set(['evEbitda', 'trailingPE', 'forwardPE', 'priceToBook', 'debtToEquity']);
 const FINE_PERCENT_IDS = new Set(['spreadEstimate', 'rangeSpread', 'volumeShare']);
 // Changes read better with an explicit sign: "+4.2%" cannot be mistaken for a level.
-const SIGNED_IDS = new Set(['periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord']);
+const SIGNED_IDS = new Set(['periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord', 'radarRecord']);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
@@ -671,11 +671,32 @@ function submitBacktest(snapshot) {
   jobs.submit('backtest', jobKey('backtest', snapshot.generatedAt, assets.length), 'backtest', { assets, regime });
 }
 
+// V5.2: the Decision Radar replayed over the stored years (about a second for the watchlist), in the
+// worker as well. Today's tiers go with it, so each asset's record is told about its current tier.
+function submitRadarRecord(snapshot) {
+  const assets = snapshot.assets.map((asset) => ({
+    ticker: asset.ticker,
+    assetClass: asset.assetClass,
+    market: asset.market,
+    series: { dates: asset.series.dates, close: asset.series.close },
+    longSeries: asset.longSeries,
+    dividends: asset.dividends,
+  }));
+  jobs.submit('radarRecord', jobKey('radarRecord', snapshot.generatedAt, assets.length), 'radarRecord',
+    { assets, benchmarks: snapshot.benchmarks ?? {}, currentTiers: tiers() });
+}
+
 store.subscribe((next, previous) => {
   if (next.status === 'ready' && next.snapshot && (next.snapshot !== previous.snapshot || next.status !== previous.status)) {
     submitBacktest(next.snapshot);
+    submitRadarRecord(next.snapshot);
   }
 });
+
+/** The radar track record slot (V5.2): the result covers the whole watchlist. */
+function radarRecord() {
+  return store.getState().compute.radarRecord;
+}
 
 /** The backtest slot: the result covers the whole watchlist. */
 function backtest() {
@@ -722,7 +743,8 @@ function traceIndex(ticker) {
   const rotated = state.view === 'rotation' ? rotation() : null;
   const rotationPart = rotated ? (ticker ? (rotated.byTicker[ticker] ? rotated.byTicker[ticker].metrics : null) : rotated.metrics) : null;
   const record = ticker && state.compute.backtest.result ? state.compute.backtest.result.byTicker[ticker] ?? null : null;
-  const parts = [analysis, view, sizing, tail, run, price, current.correlation, current.heat, held, record, regimeAnalysis, macroAnalysis, replays, rotationPart, stressAnalysis];
+  const radarReplay = ticker && state.compute.radarRecord.result ? state.compute.radarRecord.result.byTicker[ticker] ?? null : null;
+  const parts = [analysis, view, sizing, tail, run, price, current.correlation, current.heat, held, record, regimeAnalysis, macroAnalysis, replays, rotationPart, stressAnalysis, radarReplay];
   const cacheKey = ticker ?? '';
   const cached = indexCache.get(cacheKey);
   if (cached && cached.parts.every((part, position) => part === parts[position])) return cached.index;
@@ -732,6 +754,7 @@ function traceIndex(ticker) {
     view ? view.risk.metrics : null,
     view ? view.factors.metrics : null,
     record ? record.metrics : null,
+    radarReplay ? radarReplay.metrics : null,
     sizing ? sizing.metrics : null,
     tail,
     run ? run.metrics : null,
@@ -775,6 +798,7 @@ const app = {
   crashReplays,
   rotation,
   backtest,
+  radarRecord,
   regime: () => regimeAnalysis,
   describeRegime: () => describeRegime(regimeAnalysis),
   macro: () => macroAnalysis,

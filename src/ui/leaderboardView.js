@@ -240,6 +240,25 @@ export function mountLeaderboardView(root, app) {
     return `<p class="matrix__sub"><strong>Regime track record</strong> (average return over the next ${s.horizon} sessions${span}, ${s.assets} assets): ${labels}, against ${pct(s.all.mean)} on all days. The Technical score's mean rank IC was ${esc(ic)} (positive for ${s.positiveIc} of ${s.assets}): no label or score predicted the next month.</p>`;
   }
 
+  /** V5.2: what followed each health tier, and how often the medium stop was hit, across the watchlist. */
+  function radarRecordLine() {
+    const job = app.radarRecord();
+    if (!job.result) return job.status === 'running' ? '<p class="matrix__sub">Replaying the Decision Radar over five years in the background…</p>' : '';
+    const s = job.result.summary;
+    if (!s.assets) return '';
+    const pct = (value, digits = 1) => esc(h.signedPercent(value, digits));
+    const tiers = ['Healthy', 'Neutral', 'Dead Money'].filter((tier) => s.tiers[tier] && s.tiers[tier].count)
+      .map((tier) => `${tier} ${pct(s.tiers[tier].mean)} (${pct(s.tiers[tier].excess)} vs its average day)`).join(', ');
+    const month = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const span = s.span ? `, ${esc(month(s.span.from))} to ${esc(month(s.span.to))}` : '';
+    const ic = String(h.formatNumber(s.meanIc, 2)).replace('-', '−');
+    const medium = s.stops.medium;
+    const stops = medium && medium.entries
+      ? ` Entered at any past close, the medium stop was hit within six months ${esc(h.formatPercent(medium.hitShare, 0))} of the time, and ${esc(h.formatPercent(medium.recoveredShare, 0))} of those stop-outs were back above the exit by the end.`
+      : '';
+    return `<p class="matrix__sub"><strong>Radar track record</strong> (total return over the next ${s.horizon} sessions${span}, ${s.assets} assets): ${tiers}. The score's mean rank IC was ${esc(ic)} (positive for ${s.positiveIc} of ${s.icAssets}, reliable for ${s.meaningful}): no tier predicted the next three months.${stops}</p>`;
+  }
+
   function render() {
     const state = store.getState();
     if (!state.snapshot) {
@@ -285,6 +304,7 @@ export function mountLeaderboardView(root, app) {
             <h1 class="matrix__title" id="leaderboard-title">Leaderboard</h1>
             <p class="matrix__sub">${rows.length} of ${total} assets${filtered ? ' (filtered)' : ''} · sorted by ${esc(sortedText)} · amounts in ${esc(state.currency)} · period columns cover the last ${esc(range.label)}</p>
             ${backtestLine()}
+            ${radarRecordLine()}
           </div>
           <div class="toolbar-actions">
             ${sort.key !== DEFAULT_SORT.key || sort.direction !== DEFAULT_SORT.direction ? '<button type="button" class="btn btn--sm" data-action="reset-sort" data-key="board|reset-sort">Default order</button>' : ''}
@@ -349,7 +369,7 @@ export function mountLeaderboardView(root, app) {
     const structural = next.snapshot !== previous.snapshot || next.filters !== previous.filters
       || next.selected !== previous.selected || next.currency !== previous.currency
       || next.range !== previous.range || next.mode !== previous.mode || next.live.fx !== previous.live.fx
-      || next.compute.backtest !== previous.compute.backtest;
+      || next.compute.backtest !== previous.compute.backtest || next.compute.radarRecord !== previous.compute.radarRecord;
     if (next.view !== previous.view) {
       if (next.view === 'leaderboard' && (dirty || structural)) render();
       else if (structural) dirty = true;

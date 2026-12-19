@@ -2038,7 +2038,10 @@ class BotContext(unittest.TestCase):
 
     def test_a_built_context_meets_its_contract(self):
         context = self.context()
-        self.assertEqual(list(context), ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "events", "triggers", "rotation", "assets"])
+        self.assertEqual(list(context), ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "radarRecord", "events", "triggers", "rotation", "assets"])
+        self.assertEqual(context["radarRecord"], {"na": "The Decision Radar was not replayed in this run."})
+        before = {key: value for key, value in context.items() if key != "radarRecord"}       # a V5.0 or V5.1 file
+        self.assertEqual(ff.validate_bot_context(before), [])
         self.assertEqual(ff.validate_bot_context(context, {"generatedAt": "2026-11-21T22:00:00Z", "assets": [{"ticker": "AAA"}, {"ticker": "BBB"}]}), [])
         self.assertEqual(context["builtAt"], "2026-11-16T12:00:00Z")
 
@@ -2055,6 +2058,8 @@ class BotContext(unittest.TestCase):
         self.assertTrue(errors(lambda c: c.update(stress=None)))                                           # V5.0: the macro regime
         self.assertTrue(errors(lambda c: c["assets"][0].update(radar={"tier": "Strong Buy"})))             # V5.0: a known tier
         self.assertTrue(errors(lambda c: c["triggers"].append({"kind": "rumour"})))
+        self.assertTrue(errors(lambda c: c.update(radarRecord={"tiers": {}})))                             # V5.2: three tiers or a reason
+        self.assertTrue(errors(lambda c: c.update(radarRecord={"na": ""})))
         self.assertTrue(errors(lambda c: None, {"generatedAt": "2026-11-20T22:00:00Z", "assets": [{"ticker": "AAA"}, {"ticker": "BBB"}]}))   # stale
         self.assertTrue(errors(lambda c: None, {"generatedAt": "2026-11-21T22:00:00Z", "assets": [{"ticker": "BBB"}, {"ticker": "AAA"}]}))   # order
         self.assertEqual(errors(lambda c: c["assets"][0].update(beta={"na": "BTC-USD is its own benchmark."})), [])
@@ -2096,6 +2101,10 @@ class BotContext(unittest.TestCase):
         self.assertEqual(context["triggers"], json_roundtrip(ff._rounded(ff.collect_triggers(snapshot, signals, None, None, NOW, ff.is_weekend_run(NOW)))))
         self.assertTrue(all(event["date"] >= "2026-11-16" for event in context["events"]))
         self.assertEqual(len(context["rotation"]["groups"]), 11)
+        record = context["radarRecord"]                                      # V5.2: the radar replayed
+        self.assertEqual(list(record["stops"]), ["short", "medium", "long"])
+        self.assertEqual(sum(record["tiers"][tier]["days"] for tier in ("Healthy", "Neutral", "Dead Money")) > 0, True)
+        self.assertEqual(ff.validate_radar_record(record), [])
 
     def test_the_committed_context_meets_its_contract(self):
         if not ff.BOT_CONTEXT_PATH.exists():
