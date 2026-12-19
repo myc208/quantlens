@@ -71,7 +71,8 @@ test('an allowed private chat gets its answer, after Telegram has its 200', asyn
   const [message] = fetchImpl.messages();
   assert.equal(message.chat_id, CHAT);
   assert.equal(message.parse_mode, 'MarkdownV2');
-  assert.match(message.text, /Market regime: stressed/);
+  assert.match(message.text, /What the market mood is/);
+  assert.match(message.text, /🔴 Nervous/);
   assert.ok(fetchImpl.calls.some((call) => call.url === ENV.CONTEXT_URL));
 });
 
@@ -138,7 +139,7 @@ test('respond never throws: a failure becomes a short plain apology', async () =
   const outcome = await respond({ chat: { id: CHAT }, messageId: 5, text: '/regime' }, ENV, deps(flaky));
   assert.equal(outcome, 'failed');
   const [attempt, apology] = flaky.messages();
-  assert.match(attempt.text, /Market regime/, 'the reply that failed in transit');
+  assert.match(attempt.text, /What the market mood is/, 'the reply that failed in transit');
   assert.equal(apology.text, 'Something went wrong while preparing that answer. Try /help.');
   assert.equal(apology.parse_mode, undefined);
 });
