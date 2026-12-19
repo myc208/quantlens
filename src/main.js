@@ -1050,3 +1050,36 @@ async function boot() {
 window.QuantLens = Object.freeze({ store, app, worker: workerService });
 
 if (window.location.protocol !== 'file:') boot();
+
+/* ------------------------------------------------------------------ */
+/* Install and offline (V6.0): sw.js, network first                     */
+/* ------------------------------------------------------------------ */
+
+/** The same-origin files this page loaded, for the service worker to keep. */
+function loadedFiles(entries, origin) {
+  const files = new Set([new URL('./', window.location.href).href]);
+  for (const entry of entries) {
+    try {
+      const url = new URL(entry.name);
+      if (url.origin === origin) files.add(url.href);
+    } catch {
+      // not a URL
+    }
+  }
+  return [...files];
+}
+
+if ('serviceWorker' in navigator && window.isSecureContext && window.location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then((registration) => {
+      if (registration.active) {
+        registration.active.postMessage({ type: 'cache-urls', urls: loadedFiles(performance.getEntriesByType('resource'), window.location.origin) });
+      }
+    }).catch(() => {
+      // offline use is a convenience: the site works the same without it
+    });
+  });
+  const offline = () => store.dispatch(actions.notify('You are offline: showing the last snapshot saved on this device. Its age is in the bar at the top.'));
+  window.addEventListener('offline', offline);
+  if (navigator.onLine === false) offline();
+}

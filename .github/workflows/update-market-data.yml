@@ -224,7 +224,8 @@ jobs:
       - name: Assemble the static site
         run: |
           mkdir -p _site
-          for item in index.html styles src data tests; do
+          # V6.0: the app manifest, its icons and the offline service worker make the site installable.
+          for item in index.html styles src data tests manifest.webmanifest sw.js icons; do
             if [ -e "$item" ]; then
               cp -r "$item" _site/
             fi
