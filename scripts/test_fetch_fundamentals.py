@@ -1665,6 +1665,78 @@ class RiskFirstBriefing(unittest.TestCase):
         block = self.text(signals=rows, shifts=shifts).split("⚡ Worth knowing today\n")[1].split("\n\n")[0].split("\n")
         self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Headline tone"])
 
+    # --- T7 Dead Money crossings and T8 macro-regime changes (V5.2) ------------------
+
+    @staticmethod
+    def tiers(*specs):
+        """(tier, score) per session, oldest first, on consecutive dates."""
+        days = ["2026-11-18", "2026-11-19", "2026-11-20"][-len(specs):]
+        return [{"date": day, "tier": tier, "score": score} for day, (tier, score) in zip(days, specs)]
+
+    def test_a_move_into_dead_money_fires_on_its_first_session_only(self):
+        dead, neutral, healthy = ("Dead Money", 1), ("Neutral", 2), ("Healthy", 3)
+        into = self.row("AMD", tierHistory=self.tiers(neutral, neutral, ("Dead Money", 0)))
+        self.assertEqual(ff.tier_crossing(into), {"ticker": "AMD", "from": "Neutral", "to": "Dead Money", "direction": "into", "score": 0, "date": "2026-11-20"})
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(neutral, dead, dead))))       # the day after: not again
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(dead, neutral, dead))))       # a one-day pop out and back
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(healthy, neutral, healthy))))  # Healthy <-> Neutral is not a trigger
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(neutral, dead))))             # too short a history
+
+    def test_leaving_dead_money_needs_a_second_close(self):
+        dead, neutral, healthy = ("Dead Money", 1), ("Neutral", 2), ("Healthy", 3)
+        self.assertIsNone(ff.tier_crossing(self.row("C6L.SI", "sgx", tierHistory=self.tiers(dead, dead, neutral))))
+        out = ff.tier_crossing(self.row("C6L.SI", "sgx", tierHistory=self.tiers(dead, healthy, healthy)))
+        self.assertEqual((out["from"], out["to"], out["direction"], out["score"]), ("Dead Money", "Healthy", "out", 3))
+        self.assertEqual(ff.tier_text(out), "C6L.SI out of Dead Money, now Healthy (3 of 4)")
+        self.assertEqual(ff.tier_text({"ticker": "AMD", "to": "Dead Money", "direction": "into", "score": 0}), "AMD dropped to Dead Money (0 of 4 checks)")
+
+    def test_tier_crossings_are_reported_once_per_session_into_first_and_crypto_only_at_weekends(self):
+        dead, neutral = ("Dead Money", 1), ("Neutral", 2)
+        rows = [self.row("TSLA", tierHistory=self.tiers(dead, neutral, neutral)), self.row("AMD", tierHistory=self.tiers(neutral, neutral, dead)),
+                self.row("^GSPC", assetClass="index", tradable=False, tierHistory=self.tiers(neutral, neutral, dead))]
+        text = self.text(signals=rows, previous=self.previous_for(rows, "2026-11-19"))
+        self.assertIn("• Health tiers: AMD dropped to Dead Money (1 of 4 checks) · TSLA out of Dead Money, now Neutral (2 of 4)", text)
+        self.assertNotIn("^GSPC dropped", text)
+        self.assertNotIn("Health tiers", self.text(signals=rows, previous=self.previous_for(rows, "2026-11-20")))   # same session again
+        coins = rows + [self.row("ETH-USD", "crypto", tierHistory=self.tiers(neutral, neutral, dead))]
+        weekend = self.text(signals=coins, now=self.SUNDAY, previous=self.previous_for(coins, "2026-11-19"))
+        self.assertIn("• Health tiers: ETH-USD dropped to Dead Money (1 of 4 checks)", weekend)
+        many = [self.row(f"T{i}", tierHistory=self.tiers(neutral, neutral, dead)) for i in range(6)]
+        self.assertIn("· +2 more", self.text(signals=many, previous=self.previous_for(many, "2026-11-19")))
+
+    @staticmethod
+    def stress_block(state, flags, active=3):
+        pillars = {name: {"flag": name in flags} for name in ff.STRESS_PILLARS}
+        return {"state": state, "active": active, "multiplier": ff.STRESS_MULTIPLIERS[state], "asOf": "2026-11-20", "pillars": pillars}
+
+    def test_a_change_of_macro_regime_is_a_trigger_with_the_pillars_that_moved(self):
+        snapshot, previous = self.snapshot(), self.previous()
+        snapshot["macro"]["stress"] = self.stress_block("Cautious", {"credit"})
+        previous["macro"]["stress"] = self.stress_block("Calm", set())
+        change = ff.stress_change(snapshot, previous)
+        self.assertEqual((change["from"], change["to"], change["raised"], change["cleared"], change["multiplier"]), ("Calm", "Cautious", ["credit"], [], 1.15))
+        self.assertIn("• Market backdrop: calm → cautious · warning on: lenders demanding more from risky borrowers · stops now get ×1.15 room",
+                      self.text(snapshot=snapshot, previous=previous))
+        records = ff.collect_triggers(snapshot, self.signals(), None, previous, self.WEEKDAY, weekend=False)
+        kinds = [record["kind"] for record in records]
+        self.assertEqual(kinds.count("stress"), 1)
+        self.assertEqual(kinds, sorted(kinds, key=ff.TRIGGER_KINDS.index))           # after the VIX curve, before the moves
+        self.assertLess(kinds.index("stress"), kinds.index("move"))
+        back = ff.stress_text({"from": "Cautious", "to": "Calm", "raised": [], "cleared": ["volatility"], "multiplier": 1.0})
+        self.assertEqual(back, "Market backdrop: cautious → calm · warning off: options traders nervous · stops back to their normal room (×1.00)")
+
+    def test_no_macro_regime_trigger_without_a_real_change(self):
+        snapshot, previous = self.snapshot(), self.previous()
+        snapshot["macro"]["stress"] = self.stress_block("Cautious", {"credit"})
+        previous["macro"]["stress"] = self.stress_block("Cautious", {"volatility"})
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # a different light, the same state
+        previous["macro"]["stress"] = self.stress_block("Calm", set(), active=1)
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # FRED came back: the count changed, not the market
+        del previous["macro"]["stress"]
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # written before V5.0
+        self.assertIsNone(ff.stress_change(snapshot, None))
+        self.assertNotIn("Market backdrop", self.text(snapshot=snapshot, previous=previous))
+
     # --- trigger records, shared with data/bot_context.json (V3.4) -----------------------
 
     def test_triggers_are_records_and_the_message_is_rendered_from_them(self):
@@ -1673,7 +1745,7 @@ class RiskFirstBriefing(unittest.TestCase):
         snapshot, previous = self.snapshot(), self.previous()
         records = ff.collect_triggers(snapshot, rows, None, previous, self.WEEKDAY, weekend=False)
         kinds = [record["kind"] for record in records]
-        self.assertEqual(kinds, sorted(kinds, key=["macro", "vix", "move", "flip", "earnings", "tone"].index))
+        self.assertEqual(kinds, sorted(kinds, key=ff.TRIGGER_KINDS.index))
         moves = {record["ticker"]: record for record in records if record["kind"] == "move"}
         self.assertEqual(moves["MU"]["rule"], "both")                        # −13.9% and −2.63σ
         self.assertEqual(moves["VOO"]["rule"], "sigma")                      # an ETF: 3.4% is under its 5%

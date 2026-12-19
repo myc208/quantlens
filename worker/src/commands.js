@@ -332,6 +332,21 @@ function moveText(move) {
   return `${move.ticker} ${pct(move.dailyReturn, 1, { signed: true })} (${z}${size})`;
 }
 
+/** "Macro regime: Calm ×1.00 → Cautious ×1.15 (newly flagged: credit)" (V5.2). */
+export function stressChangeText(change) {
+  const times = (value) => (typeof value === 'number' ? ` ×${fixed(value, 2)}` : '');
+  const parts = [];
+  if (change.raised && change.raised.length) parts.push(`newly flagged: ${change.raised.join(', ')}`);
+  if (change.cleared && change.cleared.length) parts.push(`cleared: ${change.cleared.join(', ')}`);
+  return `Macro regime: ${change.from}${times(change.previousMultiplier)} → ${change.to}${times(change.multiplier)}${parts.length ? ` (${parts.join('; ')})` : ''}`;
+}
+
+/** "AMD Neutral → Dead Money (score 0)" or "CSPX.L Dead Money → Neutral (score 2, held two closes)" (V5.2). */
+export function tierChangeText(change) {
+  const score = typeof change.score === 'number' ? `score ${change.score}` : 'score not known';
+  return `${change.ticker} ${change.from} → ${change.to} (${score}${change.direction === 'out' ? ', held two closes' : ''})`;
+}
+
 /** "turned positive", or "more positive" / "less positive" when the label held (V5.2). */
 export function toneChange(tone) {
   const label = tone.to ?? 'neutral';
@@ -344,7 +359,7 @@ export function triggerLines(context) {
   const triggers = context.triggers;
   const lines = [[bold(`Triggers in the snapshot of ${longDate(context.asOf)}`)]];
   if (!triggers.length) {
-    lines.push('A quiet day: no big moves, trend flips, VIX curve change, FOMC or CPI within 48 hours, earnings within 5 trading days or tone shifts.');
+    lines.push('A quiet day: no big moves, trend flips, Dead Money crossings, macro-regime or VIX curve change, FOMC or CPI within 48 hours, earnings within 5 trading days or tone shifts.');
     lines.push(footer(context));
     return lines;
   }
@@ -355,8 +370,10 @@ export function triggerLines(context) {
       ? `• VIX curve inverted, day 1: VIX ${fixed(vix.vix, 1)} above VIX3M ${fixed(vix.vix3m, 1)}`
       : `• VIX curve no longer inverted: ${vix.state} after ${vix.priorStreak} inverted session${vix.priorStreak === 1 ? '' : 's'} (VIX ${fixed(vix.vix, 1)}, VIX3M ${fixed(vix.vix3m, 1)})`);
   }
+  for (const change of of('stress')) lines.push(`• ${stressChangeText(change)}`);
   if (of('move').length) lines.push(`• Big moves: ${of('move').map(moveText).join(' · ')}`);
   if (of('flip').length) lines.push(`• Trend flips (held two closes): ${of('flip').map((flip) => `${flip.ticker} ${flip.from} → ${flip.to}`).join(' · ')}`);
+  if (of('tier').length) lines.push(`• Radar tiers: ${of('tier').map(tierChangeText).join(' · ')}`);
   for (const earnings of of('earnings')) {
     const when = TIMING[earnings.timing] ?? 'time not known';
     const size = typeof earnings.typicalMove === 'number' && typeof earnings.worstMove === 'number'

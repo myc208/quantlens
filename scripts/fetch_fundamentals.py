@@ -24,9 +24,10 @@ SGX holidays), kept by hand in scripts/macro_calendar.json and validated here.
 
 With ``--notify`` it instead sends a short daily briefing about the snapshot to
 Telegram to one chat or several: risk first (the market regime, then a ⚡ block
-that appears only when something happened: moves beyond 2.5σ, a VIX inversion
+that appears only when something is worth knowing: moves beyond 2.5σ, a VIX inversion
 starting or ending, earnings within 5 trading days, FOMC or CPI within 48 hours,
-headline tone shifts), tradable assets in three buckets, the next 30 days, and a
+headline tone shifts, and from V5.2 a move into or out of Dead Money and a change of the
+three-pillar macro regime), tradable assets in three buckets, the next 30 days, and a
 one-line status. Saturday and Sunday runs get a week-ahead edition instead.
 TELEGRAM_CHAT_ID may hold comma-separated ids. It never fails: missing
 credentials skip it silently, and an unreachable API is a warning.
@@ -321,6 +322,7 @@ BRIEFING_MOVE_SIGMA = 2.5        # a session move beyond this many EWMA σ is a 
 # move 10%, so they get their own level. It catches crashes that a sell-off's inflated EWMA σ mutes.
 BRIEFING_MOVE_ABSOLUTE = {"equity": 0.10, "crypto": 0.15, "etf": 0.05}
 BRIEFING_MAX_FLIPS = 4           # trend flips listed in the ⚡ block
+BRIEFING_MAX_TIERS = 4           # Dead Money crossings listed in the ⚡ block (V5.2)
 BRIEFING_MOVER_SIGMA = 1.5       # ...and beyond this, a notable mover in its bucket
 BRIEFING_EARNINGS_TRIGGER = 5    # earnings within this many trading days are a trigger
 BRIEFING_MACRO_HOURS = 48        # FOMC decisions and CPI releases within this many hours are a trigger
@@ -370,6 +372,8 @@ BOT_CONTEXT_UNITS = {
               "of the last close (init below, breakeven above, trail below the highest close) with tick-rounded prices in 'ccy'"),
 }
 BOT_CONTEXT_TIERS = {"Healthy", "Neutral", "Dead Money"}
+# Every trigger record's kind, in the ⚡ block's order (V5.2 adds stress and tier).
+TRIGGER_KINDS = ("macro", "vix", "stress", "move", "flip", "tier", "earnings", "tone")
 BOT_CONTEXT_STRESS_STATES = {"Calm", "Cautious", "Stressed", None}
 BOT_CONTEXT_STOP_KEYS = ["init", "breakeven", "trail", "initPrice", "breakevenPrice", "trailPrice"]
 # A Telegram chat id: a user or group number (groups and channels are negative), or a public @channel.
@@ -3114,8 +3118,13 @@ def compute_signals(snapshot_path: Path) -> list[dict[str, Any]] | None:
              "above": state.get("above") if isinstance(state.get("above"), bool) else None,
              "emaUp": state.get("emaUp") if isinstance(state.get("emaUp"), bool) else None}
             for state in (history if isinstance(history, list) else []) if isinstance(state, dict) and is_iso_date(state.get("date"))]
+        tiers = row.get("tierHistory")
+        tier_history = [
+            {"date": state["date"], "tier": state.get("tier") if state.get("tier") in BOT_CONTEXT_TIERS else None,
+             "score": state["score"] if whole(state.get("score")) and state["score"] <= 4 else None}
+            for state in (tiers if isinstance(tiers, list) else []) if isinstance(state, dict) and is_iso_date(state.get("date"))]
         signals.append({
-            "ticker": row["ticker"], "name": name, "trend": trend, "trendHistory": trend_history,
+            "ticker": row["ticker"], "name": name, "trend": trend, "trendHistory": trend_history, "tierHistory": tier_history,
             "technical": finite_or_none(row.get("technical")), "fundamental": finite_or_none(row.get("fundamental")),
             "assetClass": row.get("assetClass") if row.get("assetClass") in ASSET_CLASSES else None,
             "market": market,
@@ -3446,6 +3455,97 @@ def flip_text(flip: dict[str, Any]) -> str:
     return f"{flip['ticker']} {trend_words(flip['from'])} → {trend_words(flip['to'])}"
 
 
+DEAD_MONEY = "Dead Money"
+
+
+def tier_crossing(row: dict[str, Any]) -> dict[str, Any] | None:
+    """A move into Dead Money, or out of it once that has held for a second close (V5.2).
+
+    Into: the latest session is Dead Money and the two before it were not (Dead Money already
+    needs a score of 0-1 on three sessions running, so it is confirmed the day it appears). Out:
+    the last two sessions are not Dead Money and the one before was. A one-session pop out of Dead
+    Money and back is neither. Healthy <-> Neutral is not a trigger: it comes and goes about every
+    two weeks for an asset, and /radar shows it. Each fires on one session only, so it is reported once.
+    """
+    states = [state for state in row.get("tierHistory") or [] if state.get("tier")]
+    if len(states) < 3:
+        return None
+    before, held, latest = states[-3:]
+    if latest["tier"] == DEAD_MONEY and held["tier"] != DEAD_MONEY and before["tier"] != DEAD_MONEY:
+        return {"ticker": row["ticker"], "from": held["tier"], "to": DEAD_MONEY, "direction": "into",
+                "score": latest["score"], "date": latest["date"]}
+    if before["tier"] == DEAD_MONEY and DEAD_MONEY not in (held["tier"], latest["tier"]):
+        return {"ticker": row["ticker"], "from": DEAD_MONEY, "to": latest["tier"], "direction": "out",
+                "score": latest["score"], "date": latest["date"]}
+    return None
+
+
+def tier_crossings(signals: list[dict[str, Any]], before: dict[str, str], weekend: bool) -> list[dict[str, Any]]:
+    """Dead Money crossings of tradable assets with a new session (crypto only at weekends): moves
+    into Dead Money first, then out of it, each in ticker order."""
+    crossings = []
+    for row in signals:
+        if not row.get("tradable") or not new_session(row, before) or (weekend and row.get("bucket") != "crypto"):
+            continue
+        crossing = tier_crossing(row)
+        if crossing is not None:
+            crossings.append(crossing)
+    return sorted(crossings, key=lambda crossing: (crossing["direction"] != "into", crossing["ticker"]))
+
+
+def tier_text(crossing: dict[str, Any]) -> str:
+    """'D05.SI dropped to Dead Money (1 of 4 checks)' or 'C6L.SI out of Dead Money, now Neutral (2 of 4)'."""
+    score = f"{crossing['score']} of 4" if crossing.get("score") is not None else "score not known"
+    if crossing["direction"] == "into":
+        return f"{crossing['ticker']} dropped to Dead Money ({score} checks)"
+    return f"{crossing['ticker']} out of Dead Money, now {crossing['to']} ({score})"
+
+
+STRESS_STATES = ("Calm", "Cautious", "Stressed")
+# A pillar's warning light in everyday words (V5.2), for the briefing's backdrop line.
+PILLAR_WARNING_PLAIN = {
+    "volatility": "options traders nervous",
+    "credit": "lenders demanding more from risky borrowers",
+    "rates": "the bond market bracing for a slowdown",
+}
+
+
+def stress_change(snapshot: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The three-pillar macro regime changed state since the previous snapshot (V5.2).
+
+    Both readings must be counted over the same number of pillars: a pillar that could not be read
+    (FRED down for more than five days) changes the count, not the market, so it is not a trigger.
+    """
+    macro = snapshot.get("macro") if isinstance(snapshot, dict) else None
+    old_macro = previous.get("macro") if isinstance(previous, dict) else None
+    stress = macro.get("stress") if isinstance(macro, dict) else None
+    old = old_macro.get("stress") if isinstance(old_macro, dict) else None
+    if not isinstance(stress, dict) or not isinstance(old, dict):
+        return None
+    if stress.get("state") not in STRESS_STATES or old.get("state") not in STRESS_STATES or stress["state"] == old["state"]:
+        return None
+    if stress.get("active") != old.get("active"):
+        return None
+    flag = lambda block, name: isinstance(block.get("pillars"), dict) and isinstance(block["pillars"].get(name), dict) and block["pillars"][name].get("flag") is True
+    return {"from": old["state"], "to": stress["state"], "multiplier": stress.get("multiplier"), "previousMultiplier": old.get("multiplier"),
+            "raised": [name for name in STRESS_PILLARS if flag(stress, name) and not flag(old, name)],
+            "cleared": [name for name in STRESS_PILLARS if flag(old, name) and not flag(stress, name)],
+            "asOf": stress.get("asOf"), "active": stress.get("active")}
+
+
+def stress_text(change: dict[str, Any]) -> str:
+    """'Market backdrop: calm → cautious · warning on: lenders demanding more from risky borrowers · stops now get ×1.15 room'."""
+    parts = [f"Market backdrop: {change['from'].lower()} → {change['to'].lower()}"]
+    if change["raised"]:
+        parts.append("warning on: " + ", ".join(PILLAR_WARNING_PLAIN[name] for name in change["raised"]))
+    if change["cleared"]:
+        parts.append("warning off: " + ", ".join(PILLAR_WARNING_PLAIN[name] for name in change["cleared"]))
+    multiplier = change.get("multiplier")
+    if is_finite_number(multiplier):
+        parts.append(f"stops now get ×{multiplier:.2f} room" if multiplier > 1 else "stops back to their normal room (×1.00)")
+    return " · ".join(parts)
+
+
 def earnings_size(row: dict[str, Any]) -> str:
     if row.get("typicalMove") is None or row.get("worstMove") is None:
         return "too few past releases to size the move"
@@ -3475,7 +3575,7 @@ def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], sh
                      previous: dict[str, Any] | None, now: datetime, weekend: bool) -> list[dict[str, Any]]:
     """Everything the ⚡ block reports, as records (V3.4): the Telegram message renders them and
     data/bot_context.json stores them, so the two can never disagree. In the block's order:
-    macro (T4), vix (T2), move (T1), flip (T6), earnings (T3), tone (T5)."""
+    macro (T4), vix (T2), stress (T8), move (T1), flip (T6), tier (T7), earnings (T3), tone (T5)."""
     triggers: list[dict[str, Any]] = []
     # T4: an FOMC decision or CPI release within 48 hours.
     for event in calendar_events(snapshot):
@@ -3494,6 +3594,10 @@ def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], sh
         if change["dayOne"] or change["uninverted"]:
             triggers.append({"kind": "vix", "change": "inverted" if change["dayOne"] else "uninverted", "state": regime["state"],
                              "vix": regime["levels"]["vix"], "vix3m": regime["levels"]["vix3m"], "priorStreak": change["priorStreak"]})
+    # T8 (V5.2): the three-pillar macro regime changed state since the previous snapshot.
+    backdrop = stress_change(snapshot, previous)
+    if backdrop is not None:
+        triggers.append({"kind": "stress", **backdrop})
     # T1: beyond 2.5σ, or a 10% day (15% crypto, 5% ETFs); once per new session, crypto only at weekends.
     before = previous_dates(previous)
     for row in big_moves(signals, before, weekend):
@@ -3503,6 +3607,9 @@ def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], sh
     # T6: a trend flip across the 200-day average or the 20/50-day EMA cross, held for two closes.
     for flip in trend_flips(signals, before, weekend):
         triggers.append({"kind": "flip", **flip})
+    # T7 (V5.2): into Dead Money, or out of it once that has held for a second close.
+    for crossing in tier_crossings(signals, before, weekend):
+        triggers.append({"kind": "tier", **crossing})
     # T3: earnings within 5 trading days (weekdays; the weekend edition lists the week ahead).
     if not weekend:
         soon = [row for row in signals if row.get("tradable") and row.get("nextEarnings")
@@ -3525,7 +3632,7 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
     mentioned, so the rest of the message does not repeat it."""
     lines: list[str] = []
     seen: dict[str, set] = {"moves": set(), "flips": set(), "earnings": set(), "events": set()}
-    by_kind = {kind: [trigger for trigger in triggers if trigger["kind"] == kind] for kind in ("macro", "vix", "move", "flip", "earnings", "tone")}
+    by_kind = {kind: [trigger for trigger in triggers if trigger["kind"] == kind] for kind in TRIGGER_KINDS}
     for event in by_kind["macro"]:
         et, sgt = event_clocks(event["at"])
         lines.append(fmt.text(f"• {event['label']}: {day_label(event['date'])} {et} · {sgt} · in {round(event['hours'])} h"))
@@ -3538,6 +3645,8 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
             run = f"{vix['priorStreak']} nervous session{'s' if vix['priorStreak'] != 1 else ''}"
             word = REGIME_PLAIN.get(vix["state"], ("", str(vix["state"]), ""))[1]
             lines.append(fmt.text(f"• Mood settled back to {word} after {run}"))
+    for change in by_kind["stress"]:
+        lines.append(fmt.text(f"• {stress_text(change)}"))
     moves = by_kind["move"]
     if moves:
         shown = " · ".join(move_text(move) for move in moves[:BRIEFING_MAX_MOVES])
@@ -3550,6 +3659,11 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
         extra = f" · +{len(flips) - BRIEFING_MAX_FLIPS} more" if len(flips) > BRIEFING_MAX_FLIPS else ""
         lines.append(fmt.text(f"• Trend changes (held two closes): {shown}{extra}"))
         seen["flips"] = {flip["ticker"] for flip in flips}
+    crossings = by_kind["tier"]
+    if crossings:
+        shown = " · ".join(tier_text(crossing) for crossing in crossings[:BRIEFING_MAX_TIERS])
+        extra = f" · +{len(crossings) - BRIEFING_MAX_TIERS} more" if len(crossings) > BRIEFING_MAX_TIERS else ""
+        lines.append(fmt.text(f"• Health tiers: {shown}{extra}"))
     for earnings in by_kind["earnings"]:
         when = TIMING_WORDS.get(earnings.get("timing") or "", "time not known")
         sessions = earnings["tradingDays"]
@@ -4099,8 +4213,7 @@ def validate_bot_context(context: Any, snapshot: dict[str, Any] | None = None) -
     if not legacy and not (isinstance(stress, dict) and stress.get("state") in BOT_CONTEXT_STRESS_STATES and is_finite_number(stress.get("multiplier"))
             and isinstance(stress.get("pillars"), dict) and list(stress["pillars"]) == STRESS_PILLARS):
         errors.append("stress must hold a state, a multiplier and the three pillars")
-    if not all(isinstance(trigger, dict) and trigger.get("kind") in {"macro", "vix", "move", "flip", "earnings", "tone"}
-               for trigger in context["triggers"]):
+    if not all(isinstance(trigger, dict) and trigger.get("kind") in TRIGGER_KINDS for trigger in context["triggers"]):
         errors.append("every trigger needs a known kind")
     if snapshot is not None:
         if context["asOf"] != snapshot.get("generatedAt"):

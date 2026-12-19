@@ -158,7 +158,7 @@ test('a tone shift that keeps its label says which way it moved', () => {
 test('/triggers on a quiet day and on a busy one', () => {
   const quiet = clone(FIXTURE);
   quiet.triggers = [];
-  assert.match(plainText(reply('/triggers', quiet)), /A quiet day: no big moves, trend flips, VIX curve change/);
+  assert.match(plainText(reply('/triggers', quiet)), /A quiet day: no big moves, trend flips, Dead Money crossings, macro-regime or VIX curve change/);
 
   const busy = clone(FIXTURE);
   busy.triggers = [
@@ -168,6 +168,9 @@ test('/triggers on a quiet day and on a busy one', () => {
     { kind: 'move', ticker: 'BTC-USD', assetClass: 'crypto', dailyReturn: -0.0712, zScore: -2.24, threshold: 0.15, rule: 'sigma', date: '2026-11-20' },
     { kind: 'move', ticker: 'SNDK', assetClass: 'equity', dailyReturn: 0.124, zScore: 1.6, threshold: 0.1, rule: 'size', date: '2026-11-20' },
     { kind: 'flip', ticker: 'TSLA', from: 'Uptrend', to: 'Pullback', date: '2026-11-20', crossed200: false, crossedEma: true },
+    { kind: 'stress', from: 'Calm', to: 'Cautious', multiplier: 1.15, previousMultiplier: 1, raised: ['volatility'], cleared: [], asOf: '2026-12-11', active: 3 },
+    { kind: 'tier', ticker: 'AMD', from: 'Neutral', to: 'Dead Money', direction: 'into', score: 0, date: '2026-12-09' },
+    { kind: 'tier', ticker: 'CSPX.L', from: 'Dead Money', to: 'Neutral', direction: 'out', score: 2, date: '2026-12-09' },
     { kind: 'earnings', ticker: 'ORCL', date: '2026-12-14', days: 22, tradingDays: 3, timing: 'after-close', typicalMove: 0.072, worstMove: -0.135 },
   ];
   const lines = plain(reply('/triggers', busy));
@@ -177,6 +180,8 @@ test('/triggers on a quiet day and on a busy one', () => {
     '• VIX curve no longer inverted: elevated after 6 inverted sessions (VIX 22.1, VIX3M 23.0)',
     '• Big moves: BTC-USD −7.1% (−2.2σ) · SNDK +12.4% (+1.6σ, beyond 10%)',
     '• Trend flips (held two closes): TSLA Uptrend → Pullback',
+    '• Macro regime: Calm ×1.00 → Cautious ×1.15 (newly flagged: volatility)',
+    '• Radar tiers: AMD Neutral → Dead Money (score 0) · CSPX.L Dead Money → Neutral (score 2, held two closes)',
     '• Earnings: ORCL ~Mon 14 Dec, after the close (3 trading days) · typical move ±7.2%, worst −13.5%',
   ]) assert.ok(lines.includes(expected), `missing: ${expected}\n${lines.join('\n')}`);
 });

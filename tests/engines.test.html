@@ -4932,6 +4932,29 @@
         expect(result.scores).toEqual([0, 0, 0]);
         expect([result.metrics.healthTier.value, result.metrics.healthTier.meta.held]).toEqual(['Dead Money', false]);
       });
+      test('V5.2: recentTiers replays the last sessions, and its last entry is the live tier', async () => {
+        const slide = radarAsset({ closes: linePrices(400, 200, 120) });
+        const states = radar.recentTiers(slide, flatBenchmark(), 3);
+        expect(states.map((state) => state.tier)).toEqual(['Dead Money', 'Dead Money', 'Dead Money']);
+        expect(states.map((state) => state.date)).toEqual(slide.longSeries.dates.slice(-3));
+        expect(states[2].scores).toEqual([0, 0, 0]);
+        expect(radar.recentTiers({ ...slide, assetClass: 'index' }, flatBenchmark(), 3)).toEqual([]);
+        // a slide after a long climb: the first weak sessions are held at Neutral, the third is Dead Money
+        const turn = radarAsset({ closes: [...linePrices(380, 100, 160), ...linePrices(20, 158, 110)] });
+        const tiers = radar.recentTiers(turn, flatBenchmark(), 20).map((state) => state.tier);
+        const first = tiers.indexOf('Dead Money');
+        expect(first > 1).toBeTrue();
+        expect(tiers.slice(first - 2, first).every((tier) => tier !== 'Dead Money')).toBeTrue();
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        for (const asset of snapshot.assets) {
+          if (asset.assetClass === 'index') continue;
+          const benchmark = radar.radarBenchmark(asset, snapshot);
+          const live = radar.analyzeRadar(asset, { benchmark, stress: CALM }).metrics.healthTier;
+          const last = radar.recentTiers(asset, benchmark, 3).at(-1);
+          expect(last ? last.tier : null).toBe(live.status === 'ok' ? live.value : null);
+        }
+      });
       test('trend: the close must be above the 50-day average and the 50-day above the 200-day, strictly', () => {
         const flat = radarAsset({ closes: flatPrices(400) });
         expect(radar.scoreSession(flat, flat.longSeries, 399, { benchmark: flatBenchmark() }).trend).toBeFalse();

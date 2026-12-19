@@ -192,6 +192,34 @@ export function healthTier(scores) {
   return confirmed ? { tier: 'Dead Money', held: false } : { tier: 'Neutral', held: true };
 }
 
+/**
+ * The health tier of an asset's last `count` sessions, oldest first (V5.2). Each one comes from the
+ * scores of that session and the two before it, exactly as analyzeRadar computes today's, so the
+ * last entry is today's live tier. Nothing is stored: the briefing's tier-change trigger compares
+ * these entries, the way a trend flip compares recentTrendStates.
+ * @returns {{ date:string, score:number|null, scores:(number|null)[], tier:string|null, held:boolean }[]}
+ */
+export function recentTiers(asset, benchmark, count = 3) {
+  const series = asset && asset.assetClass !== 'index' ? asset.longSeries : null;
+  if (!series || !series.dates.length) return [];
+  const window = asset.series && Array.isArray(asset.series.close) ? asset.series.close.length : 252;
+  const last = series.dates.length - 1;
+  const span = RADAR_CONFIG.hysteresisSessions;
+  const first = Math.max(0, last - count - span + 2);
+  const scored = [];
+  for (let t = first; t <= last; t += 1) {
+    const session = scoreSession(asset, series, t, { benchmark, window });
+    scored.push({ date: series.dates[t], score: session ? session.score : null });
+  }
+  const states = [];
+  for (let i = span - 1; i < scored.length; i += 1) {
+    const scores = scored.slice(i - span + 1, i + 1).reverse().map((entry) => entry.score);
+    const { tier, held } = healthTier(scores);
+    states.push({ date: scored[i].date, score: scored[i].score, scores, tier, held });
+  }
+  return states.slice(-count);
+}
+
 /** Dividend trap: a yield of 3% or more with a deep drawdown or a losing year. */
 export function dividendTrap({ dividendYield, drawdown, yearReturn }) {
   const eligible = isNum(dividendYield) && dividendYield >= RADAR_CONFIG.trapYield;
