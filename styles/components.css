@@ -3862,3 +3862,43 @@ th[aria-sort="ascending"] .board__sort::after {
   color: var(--text-muted);
   font-weight: var(--weight-regular);
 }
+
+/* V5.2: the Portfolio tab's weight by Decision Radar tier, one bar split by tier. */
+.radar-mix {
+  display: flex;
+  height: 14px;
+  margin: var(--space-2) 0 var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+}
+
+.radar-mix__seg {
+  min-width: 3px;
+}
+
+.radar-mix__seg + .radar-mix__seg {
+  border-left: 2px solid var(--surface-1);
+}
+
+.radar-mix__seg--healthy {
+  background: var(--status-good);
+}
+
+.radar-mix__seg--neutral {
+  background: var(--chart-muted);
+}
+
+.radar-mix__seg--dead-money {
+  background: var(--status-warning);
+}
+
+.radar-mix__seg--none {
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+/* A table that may be wider than a phone scrolls inside its card, not the page. */
+.table-scroll {
+  overflow-x: auto;
+}

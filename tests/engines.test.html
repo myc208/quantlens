@@ -199,6 +199,7 @@
     import * as stress from '../src/engines/stressEngine.js';
     import * as radar from '../src/engines/radarEngine.js';
     import * as radarRecord from '../src/engines/radarRecordEngine.js';
+    import * as portfolioRadar from '../src/engines/portfolioRadarEngine.js';
     import { plotPoints } from '../src/ui/rotationView.js';
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
     import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
@@ -5054,6 +5055,72 @@
         expect(context.radarRecord.assets).toBe(summary.assets);
         expect(context.radarRecord.tiers['Dead Money'].days).toBe(summary.tiers['Dead Money'].count);
         expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(4)), 1e-6);
+      });
+    });
+
+    suite('portfolio radar: the allocation on the Decision Radar (V5.2)', () => {
+      // Hand-built radar metrics: only the fields the portfolio engine reads.
+      const okMetric = (id, value, meta = {}) => ({ id, status: 'ok', value, meta });
+      const na = (id) => ({ id, status: 'na', value: null, meta: {} });
+      const radarOf = (tier, score, trap, stop, held = false) => ({ metrics: {
+        healthTier: okMetric('healthTier', tier, { held }), healthScore: okMetric('healthScore', score),
+        dividendTrap: okMetric('dividendTrap', trap), stopMedium: okMetric('stopMedium', stop, { multiplier: 1.15 }),
+      } });
+      const RADARS = {
+        HLT: radarOf('Healthy', 4, 'Not applicable', -0.08),
+        NTL: radarOf('Neutral', 1, 'Dividend trap', -0.12, true),
+        DMY: radarOf('Dead Money', 0, 'No trap', -0.25),
+        IDX: { metrics: { healthTier: na('healthTier'), healthScore: na('healthScore'), dividendTrap: na('dividendTrap'), stopMedium: na('stopMedium') } },
+      };
+
+      test('weights are normalised, and every tier, traps and the stop sum add up by hand', () => {
+        const result = portfolioRadar.analyzePortfolioRadar({ weights: [
+          { ticker: 'HLT', weight: 40 }, { ticker: 'NTL', weight: 30 }, { ticker: 'DMY', weight: 20 }, { ticker: 'IDX', weight: 10 },
+        ], radars: RADARS });
+        expect(result.ok).toBeTrue();
+        expect(result.tiers.map((entry) => entry.tier)).toEqual([...radar.RADAR_TIERS, portfolioRadar.NO_RADAR]);
+        const weightOf = (tier) => result.tiers.find((entry) => entry.tier === tier).weight;
+        expect(weightOf('Healthy')).toBeCloseTo(0.4, 1e-12);
+        expect(weightOf('Neutral')).toBeCloseTo(0.3, 1e-12);
+        expect(weightOf('No radar')).toBeCloseTo(0.1, 1e-12);
+        const { portfolioDeadMoney: dead, portfolioTrapShare: traps, portfolioStopLoss: stops } = result.metrics;
+        expect(dead.value).toBeCloseTo(0.2, 1e-12);
+        expect(traps.value).toBeCloseTo(0.3, 1e-12);
+        expect(traps.meta.tickers).toEqual(['NTL']);
+        expect(traps.meta.checked).toEqual(['NTL', 'DMY']);                                  // a yield under 3% is not checked
+        expect(stops.value).toBeCloseTo(0.4 * -0.08 + 0.3 * -0.12 + 0.2 * -0.25, 1e-12);       // the index counts as unchanged
+        expect(stops.meta.leftOut).toEqual(['IDX']);
+        expect(stops.meta.coveredWeight).toBeCloseTo(0.9, 1e-12);
+        expect(stops.meta.multiplier).toBe(1.15);
+        expect(stops.trace.interpretation.summary).toMatch(/IDX 10% counted as unchanged/);
+        for (const metric of Object.values(result.metrics)) {
+          expect(tracer.validateTrace(metric)).toEqual([]);
+          expect(glossary.hasExplainer(metric.id)).toBeTrue();
+          expect(JSON.stringify(metric).match(/\b(BUY|SELL|cut|trim)\b/i)).toBeNull();
+        }
+        expect(Object.keys(result.metrics)).toEqual([...portfolioRadar.PORTFOLIO_RADAR_IDS]);
+      });
+      test('an empty allocation, or one of indices only, says why there is nothing to add up', () => {
+        const empty = portfolioRadar.analyzePortfolioRadar({ weights: [{ ticker: 'HLT', weight: 0 }], radars: RADARS });
+        expect(empty.ok).toBeFalse();
+        for (const metric of Object.values(empty.metrics)) expect(metric.naReason).toMatch(/weight above zero/);
+        const indices = portfolioRadar.analyzePortfolioRadar({ weights: [{ ticker: 'IDX', weight: 1 }], radars: RADARS });
+        expect(indices.metrics.portfolioDeadMoney.value).toBe(0);
+        expect(indices.metrics.portfolioStopLoss.status).toBe('na');
+        expect(indices.metrics.portfolioStopLoss.naReason).toMatch(/indices have none/);
+      });
+      test('real snapshot: the stop sum is each holding\'s live medium stop at its weight', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const tickers = snapshot.assets.filter((asset) => asset.assetClass !== 'index').slice(0, 4).map((asset) => asset.ticker);
+        const radars = Object.fromEntries(tickers.map((ticker) => {
+          const asset = snapshot.byTicker[ticker];
+          return [ticker, radar.analyzeRadar(asset, { benchmark: radar.radarBenchmark(asset, snapshot), stress: CALM })];
+        }));
+        const result = portfolioRadar.analyzePortfolioRadar({ weights: tickers.map((ticker) => ({ ticker, weight: 25 })), radars });
+        const expected = tickers.reduce((total, ticker) => total + 0.25 * radars[ticker].metrics.stopMedium.value, 0);
+        expect(result.metrics.portfolioStopLoss.value).toBeCloseTo(expected, 1e-12);
+        expect(result.tiers.reduce((total, entry) => total + entry.weight, 0)).toBeCloseTo(1, 1e-12);
       });
     });
 

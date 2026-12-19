@@ -822,6 +822,27 @@ const ENTRIES = {
     healthy: 'There is no good or bad value: it is a record of the past, published so it can be checked.',
     risky: 'Overlapping three-month windows share days, so five years hold only about 15 independent periods per asset, and the watchlist was chosen today with hindsight.',
   },
+  portfolioDeadMoney: {
+    term: 'Weight in Dead Money',
+    what: 'The share of this allocation in assets the Decision Radar puts in Dead Money: one of the four health checks passed or none, for three sessions running. The panel shows the weight in every tier, and indices, which have no radar, as "No radar".',
+    why: 'It shows how much of the mix is in assets that have been lagging their benchmark, their own trend and their dividend record, which the per-asset view leaves you to add up yourself.',
+    healthy: 'There is no good or bad value: it describes the holdings, and the radar\'s track record shows the tiers did not predict the next three months.',
+    risky: 'A large share means the mix leans on assets that have been weak for the past year, which is worth knowing, not an instruction to change it.',
+  },
+  portfolioTrapShare: {
+    term: 'Weight in possible dividend traps',
+    what: 'The share of this allocation in assets the dividend-trap check flags: a trailing yield of 3% or more with a price far below its 52-week high or a losing year.',
+    why: 'A high yield is sometimes high only because the price fell. This adds up how much of the mix sits in such yields.',
+    healthy: 'None, or only a small share.',
+    risky: 'A large share: a good part of the income may rest on payouts the market doubts. It is a screen, not a verdict on any payout.',
+  },
+  portfolioStopLoss: {
+    term: 'If every medium stop were hit',
+    what: 'Each holding\'s weight times its medium-horizon (3 to 6 months) Decision Radar stop, summed: how far the allocation would be below today\'s closes if every holding closed at its stop on the same day. Holdings with no stop (indices) are counted as unchanged.',
+    why: 'It turns the per-asset stops into one figure for the whole mix, as a stress case to compare against what you are prepared to see.',
+    healthy: 'There is no good or bad value: wider stops on calmer assets and tighter stops on volatile ones can give the same figure.',
+    risky: 'Stops are rarely all hit together, they trigger on closes so a gap can go through them, and they widen when the market backdrop worsens: the real fall can be larger or smaller.',
+  },
   stopRecord: {
     term: 'Stop track record',
     what: 'Each horizon\'s two-stage stop entered at every past close, at that day\'s volatility, and followed on closes for its hold (1, 6 or 12 months): how often the initial stop was hit, how often the breakeven trigger was reached, and how often a stopped-out price was back above the exit by the end.',
