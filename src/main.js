@@ -51,6 +51,7 @@ import { seedFromString } from './engines/monteCarloEngine.js';
 import { PORTFOLIO_CONFIG } from './engines/portfolioEngine.js';
 import { analyzeCrashReplays, REPLAY_PREFIX } from './engines/crashReplayEngine.js';
 import { analyzePortfolioRadar } from './engines/portfolioRadarEngine.js';
+import { portfolioIncome } from './engines/incomeEngine.js';
 import { analyzeRotation } from './engines/rotationEngine.js';
 import { analyzeStress } from './engines/stressEngine.js';
 import { analyzeRadar, radarBenchmark } from './engines/radarEngine.js';
@@ -65,6 +66,9 @@ import { mountDerivationDrawer } from './ui/derivationDrawer.js';
 import { mountRiskSandboxModal } from './ui/riskSandboxModal.js';
 import { mountCommandPalette } from './ui/commandPalette.js';
 import { mountRegimeBanner } from './ui/regimeBanner.js';
+import { mountAlertStrip } from './ui/alertStrip.js';
+import { mountSinceStrip } from './ui/sinceStrip.js';
+import { mountNewsView } from './ui/newsView.js';
 
 /* ------------------------------------------------------------------ */
 /* Store and URL state                                                 */
@@ -627,6 +631,21 @@ function portfolioRadar() {
   return portfolioRadarMemo.value;
 }
 
+// Income (V6.0): the allocation's trailing yield and dividend calendar. It ignores the time range.
+let incomeMemo = { key: null, snapshot: null, value: null };
+
+function income() {
+  const state = store.getState();
+  if (!state.snapshot) return null;
+  const weights = selectPortfolioWeights(state).filter((entry) => state.snapshot.byTicker[entry.ticker]);
+  const key = weights.map((entry) => `${entry.ticker}:${entry.weight}`).join(',');
+  if (incomeMemo.key !== key || incomeMemo.snapshot !== state.snapshot) {
+    const today = new Date().toISOString().slice(0, 10);
+    incomeMemo = { key, snapshot: state.snapshot, value: portfolioIncome(weights.map((entry) => ({ asset: state.snapshot.byTicker[entry.ticker], weight: entry.weight })), today) };
+  }
+  return incomeMemo.value;
+}
+
 // Rotation (V3.3): every tradable's 1- and 3-month relative strength, one analysis per
 // snapshot and benchmark choice. It does not depend on the time range.
 let rotationMemo = { key: null, value: null };
@@ -818,6 +837,7 @@ const app = {
   portfolio,
   crashReplays,
   portfolioRadar,
+  income,
   rotation,
   backtest,
   radarRecord,
@@ -854,10 +874,13 @@ const elements = {
   workspace: document.getElementById('workspace'),
   status: document.getElementById('app-status'),
   regimeBanner: document.getElementById('regime-banner'),
+  alertStrip: document.getElementById('alert-strip'),
+  sinceStrip: document.getElementById('since-strip'),
   matrix: document.getElementById('comparison-matrix'),
   leaderboard: document.getElementById('leaderboard'),
   portfolio: document.getElementById('portfolio'),
   rotation: document.getElementById('rotation'),
+  news: document.getElementById('news'),
   drawer: document.getElementById('derivation-drawer'),
   scrim: document.getElementById('drawer-scrim'),
   sandbox: document.getElementById('risk-sandbox'),
@@ -870,8 +893,9 @@ const viewPanels = Object.freeze({
   leaderboard: elements.leaderboard,
   portfolio: elements.portfolio,
   rotation: elements.rotation,
+  news: elements.news,
 });
-const VIEW_TITLES = Object.freeze({ leaderboard: 'Leaderboard', portfolio: 'Portfolio', rotation: 'Rotation' });
+const VIEW_TITLES = Object.freeze({ leaderboard: 'Leaderboard', portfolio: 'Portfolio', rotation: 'Rotation', news: 'News' });
 
 let lastError = null;
 
@@ -950,12 +974,15 @@ store.subscribe((next, previous) => {
 
 mountTelemetryBar(elements.telemetry, app);
 mountRegimeBanner(elements.regimeBanner, app);
+mountAlertStrip(elements.alertStrip, app);
+mountSinceStrip(elements.sinceStrip, app);
 mountAppTabs(elements.tabs, app);
 mountScreenerPanel(elements.screener, app);
 mountComparisonMatrix(elements.matrix, app);
 mountLeaderboardView(elements.leaderboard, app);
 mountPortfolioSandbox(elements.portfolio, app);
 mountRotationView(elements.rotation, app);
+mountNewsView(elements.news, app);
 mountDerivationDrawer(elements.drawer, app, elements.scrim);
 mountRiskSandboxModal(elements.sandbox, app);
 const palette = mountCommandPalette(elements.palette, app);
@@ -1023,3 +1050,36 @@ async function boot() {
 window.QuantLens = Object.freeze({ store, app, worker: workerService });
 
 if (window.location.protocol !== 'file:') boot();
+
+/* ------------------------------------------------------------------ */
+/* Install and offline (V6.0): sw.js, network first                     */
+/* ------------------------------------------------------------------ */
+
+/** The same-origin files this page loaded, for the service worker to keep. */
+function loadedFiles(entries, origin) {
+  const files = new Set([new URL('./', window.location.href).href]);
+  for (const entry of entries) {
+    try {
+      const url = new URL(entry.name);
+      if (url.origin === origin) files.add(url.href);
+    } catch {
+      // not a URL
+    }
+  }
+  return [...files];
+}
+
+if ('serviceWorker' in navigator && window.isSecureContext && window.location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then((registration) => {
+      if (registration.active) {
+        registration.active.postMessage({ type: 'cache-urls', urls: loadedFiles(performance.getEntriesByType('resource'), window.location.origin) });
+      }
+    }).catch(() => {
+      // offline use is a convenience: the site works the same without it
+    });
+  });
+  const offline = () => store.dispatch(actions.notify('You are offline: showing the last snapshot saved on this device. Its age is in the bar at the top.'));
+  window.addEventListener('offline', offline);
+  if (navigator.onLine === false) offline();
+}

@@ -8,6 +8,7 @@
  */
 
 import { groupLines, renderLine } from './format.js';
+import { buttonCommand } from './buttons.js';
 
 const API = 'https://api.telegram.org';
 const MAX_RETRY_WAIT_S = 5;
@@ -37,6 +38,14 @@ export function isAllowed(chat, allowed) {
  * the stateless way to ask a follow-up.
  */
 export function readUpdate(update) {
+  // V6.0: a press of a button under /check or /details, read back as the command it stands for.
+  const query = update && update.callback_query;
+  if (query) {
+    const text = buttonCommand(query.data);
+    const chat = query.message && query.message.chat;
+    if (!text || !chat || query.id === undefined) return null;
+    return { chat, messageId: query.message.message_id, text, replyTo: null, callbackId: String(query.id) };
+  }
   const message = update && (update.message || update.channel_post);
   if (!message || typeof message.text !== 'string' || !message.text.trim() || !message.chat) return null;
   const replied = message.reply_to_message;
@@ -64,10 +73,11 @@ async function call(env, method, payload, fetchImpl) {
   return { status: response.status, ok: Boolean(body && body.ok), description: body && body.description ? String(body.description) : '', retryAfter: body?.parameters?.retry_after ?? null };
 }
 
-async function send(env, chatId, text, markdown, fetchImpl, sleep, replyTo) {
+async function send(env, chatId, text, markdown, fetchImpl, sleep, replyTo, buttons = null) {
   const payload = { chat_id: chatId, text, link_preview_options: { is_disabled: true } };
   if (markdown) payload.parse_mode = 'MarkdownV2';
   if (replyTo) payload.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+  if (buttons) payload.reply_markup = { inline_keyboard: buttons };
   let result = await call(env, 'sendMessage', payload, fetchImpl);
   if (result.status === 429 && result.retryAfter !== null) {
     await sleep(Math.min(MAX_RETRY_WAIT_S, Number(result.retryAfter) || 1) * 1000);
@@ -79,20 +89,22 @@ async function send(env, chatId, text, markdown, fetchImpl, sleep, replyTo) {
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Send a message built of lines (see format.js), split into as many messages as needed.
+ * Send a message built of lines (see format.js), split into as many messages as needed. `buttons`
+ * (V6.0), an inline keyboard, goes under the last message.
  * @returns {Promise<'sent'|'sent-plain'|'failed'>}
  */
-export async function sendLines(env, chatId, lines, { fetchImpl = fetch, sleep = defaultSleep, replyTo = null, markdown = true } = {}) {
+export async function sendLines(env, chatId, lines, { fetchImpl = fetch, sleep = defaultSleep, replyTo = null, markdown = true, buttons = null } = {}) {
   const groups = groupLines(lines);
+  const last = groups.length - 1;
   const render = (group, asMarkdown) => group.map((line) => renderLine(line, asMarkdown)).join('\n');
   for (const [index, group] of groups.entries()) {
     const reply = index === 0 ? replyTo : null;
-    const result = await send(env, chatId, render(group, markdown), markdown, fetchImpl, sleep, reply);
+    const result = await send(env, chatId, render(group, markdown), markdown, fetchImpl, sleep, reply, index === last ? buttons : null);
     if (result.ok) continue;
     if (markdown && result.status === 400 && /parse entities|can't find end/i.test(result.description)) {
       // Formatting rejected: this message and the rest go out as plain text.
       for (const [offset, rest] of groups.slice(index).entries()) {
-        const plain = await send(env, chatId, render(rest, false), false, fetchImpl, sleep, offset === 0 ? reply : null);
+        const plain = await send(env, chatId, render(rest, false), false, fetchImpl, sleep, offset === 0 ? reply : null, index + offset === last ? buttons : null);
         if (!plain.ok) return 'failed';
       }
       return 'sent-plain';
@@ -105,6 +117,15 @@ export async function sendLines(env, chatId, lines, { fetchImpl = fetch, sleep =
 /** Plain text (used for model answers, which must never fail on formatting). */
 export function sendPlain(env, chatId, text, options = {}) {
   return sendLines(env, chatId, String(text).split('\n'), { ...options, markdown: false });
+}
+
+/** Stop a pressed button's spinner (V6.0). Best effort: a failure is ignored, and the answer still goes out. */
+export async function answerCallback(env, callbackId, { fetchImpl = fetch } = {}) {
+  try {
+    await call(env, 'answerCallbackQuery', { callback_query_id: callbackId }, fetchImpl);
+  } catch {
+    // ignored
+  }
 }
 
 /** "typing…" while a slower answer is prepared. Best effort: a failure is ignored. */

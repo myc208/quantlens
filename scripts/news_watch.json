@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "notes": [
+    "Hand-kept settings for scripts/news_watch.py, the hourly major-news and market-shock watch (V6.0).",
+    "aliases: the words that count as naming each watchlist asset in a headline. An alias in capitals (AMD, MU, CAT) matches in capitals only, so 'cat' or 'mu' in a sentence never counts; any other alias matches in any case. Assets left out fall back to their ticker and the first words of their name.",
+    "related: names outside the watchlist whose news can move it. 'moves' is a hand-kept list of the watchlist assets shown beside such an alert, with their move that day; it is a judgement, not a measured correlation.",
+    "shocks: the market-wide alerts. 'major' and 'critical' are the day's fall against the previous close; for the VIX, 'level' and 'jump' must both be met, and 'criticalLevel' alone is critical."
+  ],
+  "aliases": {
+    "BTC-USD": ["Bitcoin", "BTC"],
+    "ETH-USD": ["Ethereum", "Ether", "ETH"],
+    "AVAX-USD": ["Avalanche", "AVAX"],
+    "BLK": ["BlackRock", "BLK", "Larry Fink"],
+    "SNDK": ["Sandisk", "SNDK"],
+    "MU": ["Micron", "MU"],
+    "AMD": ["AMD", "Advanced Micro Devices", "Lisa Su"],
+    "ORCL": ["Oracle", "ORCL", "Larry Ellison"],
+    "BRK-B": ["Berkshire", "Buffett", "BRK"],
+    "TSLA": ["Tesla", "TSLA", "Elon Musk"],
+    "CCJ": ["Cameco", "CCJ"],
+    "XOM": ["Exxon", "ExxonMobil", "XOM"],
+    "NEM": ["Newmont", "NEM"],
+    "WPM": ["Wheaton Precious", "WPM"],
+    "BHP": ["BHP"],
+    "WMT": ["Walmart", "WMT"],
+    "LLY": ["Eli Lilly", "Lilly", "LLY"],
+    "CAT": ["Caterpillar", "CAT"],
+    "D05.SI": ["DBS"],
+    "U11.SI": ["UOB", "United Overseas Bank"],
+    "C6L.SI": ["Singapore Airlines", "SIA"],
+    "AJBU.SI": ["Keppel DC"],
+    "A17U.SI": ["CapitaLand Ascendas", "CLAR"],
+    "J69U.SI": ["Frasers Centrepoint", "FCT"]
+  },
+  "related": [
+    {"ticker": "NVDA", "name": "Nvidia", "aliases": ["Nvidia", "NVDA", "Jensen Huang"], "moves": ["AMD", "MU", "SNDK", "^IXIC"]},
+    {"ticker": "TSM", "name": "TSMC", "aliases": ["TSMC", "Taiwan Semiconductor"], "moves": ["AMD", "MU", "SNDK", "^IXIC"]},
+    {"ticker": "AAPL", "name": "Apple", "aliases": ["Apple", "AAPL", "Tim Cook"], "moves": ["^GSPC", "^IXIC", "VOO", "MU"]},
+    {"ticker": "MSFT", "name": "Microsoft", "aliases": ["Microsoft", "MSFT", "Satya Nadella"], "moves": ["^GSPC", "^IXIC", "VOO", "ORCL"]},
+    {"ticker": "AMZN", "name": "Amazon", "aliases": ["Amazon", "AMZN", "AWS"], "moves": ["^GSPC", "^IXIC", "VOO", "WMT"]}
+  ],
+  "shocks": [
+    {"ticker": "^GSPC", "label": "S&P 500", "major": 0.03, "critical": 0.05},
+    {"ticker": "^IXIC", "label": "Nasdaq Composite", "major": 0.03, "critical": 0.05},
+    {"ticker": "^STI", "label": "Straits Times Index", "major": 0.03, "critical": 0.05},
+    {"ticker": "BTC-USD", "label": "Bitcoin", "major": 0.10, "critical": 0.15},
+    {"ticker": "^VIX", "label": "VIX", "vix": true, "level": 30, "jump": 0.20, "criticalLevel": 45}
+  ]
+}

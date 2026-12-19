@@ -20,7 +20,8 @@ export const DEFAULT_SELECTED = Object.freeze(['AMD', 'D05.SI', 'BTC-USD']);
 
 export const CURRENCIES = Object.freeze(['USD', 'SGD']);
 export const MODES = Object.freeze(['guided', 'pro']);
-export const VIEWS = Object.freeze(['compare', 'leaderboard', 'portfolio', 'rotation']);
+// V6.0: the News tab.
+export const VIEWS = Object.freeze(['compare', 'leaderboard', 'portfolio', 'rotation', 'news']);
 // V3.3 Rotation tab: relative strength against the S&P 500 in USD (default) or each asset's own market.
 export const ROTATION_BENCHMARKS = Object.freeze(['spx', 'own']);
 export const DEFAULT_ROTATION = 'spx';

@@ -17,6 +17,13 @@
  * can report a flip across the 200-day average or the 20/50-day EMA cross once it has held for
  * a second close.
  *
+ * V6.0: the earnings reaction of the last session (lastReaction), when that session was the
+ * reaction to a release, against the typical move of the releases before it.
+ *
+ * V6.0 checkpoint 2: the week behind each asset (week): the move since the last close at least
+ * seven days before its last one (the Friday before for a stock, seven days for a coin), and its
+ * tier and trend regime at that close, for the Sunday week in review.
+ *
  * V5.2: each tradable asset's Decision Radar tier over its last three sessions (tierHistory), so
  * the briefing can report a move into Dead Money, or out of it once that has held for a second
  * close. Indices carry an empty list: they are not in the radar.
@@ -37,12 +44,35 @@ import { normaliseSnapshot } from '../src/services/snapshotService.js';
 import { analyzeTechnicals } from '../src/engines/technicalEngine.js';
 import { analyzeFundamentals } from '../src/engines/fundamentalEngine.js';
 import { valueOf } from '../src/core/derivationTracer.js';
-import { analyzeEvents } from '../src/engines/eventEngine.js';
+import { analyzeEvents, latestReaction } from '../src/engines/eventEngine.js';
 import { holidaysFor } from '../src/engines/macroCalendarEngine.js';
 import { latestShock } from '../src/engines/riskEngine.js';
 import { analyzeFactors, benchmarkFor } from '../src/engines/factorEngine.js';
 import { recentTrendStates } from '../src/engines/backtestEngine.js';
 import { recentTiers, radarBenchmark } from '../src/engines/radarEngine.js';
+
+const isoDaysBefore = (iso, days) => new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The week behind an asset: its move from the last close at least seven days before its last
+ * close, and its tier and trend regime at that close (null where the engines have no reading).
+ */
+export function weekBehind(asset, benchmark) {
+  const { dates, close } = asset.longSeries;
+  const last = dates.length - 1;
+  if (last < 1) return null;
+  const cutoff = isoDaysBefore(dates[last], 7);
+  let base = last;
+  while (base > 0 && dates[base] > cutoff) base -= 1;
+  if (base === last || dates[base] > cutoff || !(close[base] > 0)) return null;
+  const sessions = last - base + 1;
+  const tiers = asset.assetClass === 'index' ? [] : recentTiers(asset, benchmark, sessions);
+  const trends = recentTrendStates(asset, sessions);
+  const at = (states) => states.find((state) => state.date === dates[base]) ?? null;
+  const tier = at(tiers);
+  const trend = at(trends);
+  return { from: dates[base], move: close[last] / close[base] - 1, tierFrom: tier ? tier.tier : null, trendFrom: trend ? trend.label : null };
+}
 
 /** US / Global (US and London listings), SGX, or Crypto (24/7). */
 function bucketOf(asset) {
@@ -83,12 +113,14 @@ async function main() {
       trendHistory: recentTrendStates(asset, 3),
       tierHistory: asset.assetClass === 'index' ? [] : recentTiers(asset, radarBenchmark(asset, snapshot), 3)
         .map(({ date, score, tier }) => ({ date, score, tier })),
+      week: weekBehind(asset, radarBenchmark(asset, snapshot)),
       technical: valueOf(technical.metrics.technicalScore),
       fundamental: valueOf(fundamental.metrics.fundamentalScore),
       nextEarnings: next.status === 'ok'
         ? { date: next.meta.date, dateTo: next.meta.dateTo ?? null, timing: next.meta.timing ?? null, days: next.value, tradingDays: next.meta.tradingDays }
         : null,
       typicalMove: move.status === 'ok' ? move.value : null,
+      lastReaction: asset.assetClass === 'index' ? null : latestReaction(asset),
       worstMove: move.status === 'ok' ? move.meta.worst : null,
       nextExDividend: exDividend.status === 'ok'
         ? { date: exDividend.meta.date, estimated: Boolean(exDividend.meta.estimated), days: exDividend.value }
@@ -102,7 +134,9 @@ async function main() {
   process.stdout.write(`${JSON.stringify({ generatedAt: raw.generatedAt, warnings: snapshot.warnings, assets })}\n`);
 }
 
-main().catch((error) => {
-  process.stderr.write(`signals: ${error && error.message ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && process.argv[1].endsWith('signals.mjs')) {
+  main().catch((error) => {
+    process.stderr.write(`signals: ${error && error.message ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

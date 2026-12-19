@@ -127,6 +127,9 @@ export function latestShock(closes, dates = null, lambda = RISK_CONFIG.lambda, s
     dailyReturn: closes[closes.length - 1] / closes[closes.length - 2] - 1,
     z: returns[last] / sigma,
     sigma,
+    // V6.0: the forecast for the NEXT session (the recursion carried one step past the last return),
+    // which the hourly news watch divides today's live move by.
+    sigmaNext: Math.sqrt(ewma.next),
     date: Array.isArray(dates) ? dates[dates.length - 1] : null,
   };
 }

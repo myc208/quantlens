@@ -10,14 +10,23 @@ workers_dev = true
 CONTEXT_URL = "https://myc208.github.io/quantlens/data/bot_context.json"
 SITE_URL = "https://myc208.github.io/quantlens/"
 CONTEXT_CACHE_SECONDS = "300"
+# V6.0: /news reads the hourly news watch's news.json (the one commit of the `live` branch), and
+# /alerts its log, data/alerts.json on the default branch: both straight from GitHub, so they are
+# fresh within minutes instead of waiting for the daily Pages deployment.
+NEWS_URL = "https://raw.githubusercontent.com/myc208/quantlens/live/news.json"
+ALERTS_URL = "https://raw.githubusercontent.com/myc208/quantlens/main/data/alerts.json"
 # Plain-English questions. Changing the model is this one line.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+# V6.0: /status reads the latest runs of the scheduled jobs from the public GitHub Actions API.
+GITHUB_REPO = "myc208/quantlens"
 
 # Secrets are never written here. Set each one with: npx wrangler secret put <NAME>
 #   TELEGRAM_BOT_TOKEN       the bot's token from @BotFather
 #   TELEGRAM_WEBHOOK_SECRET  a random 32+ character string (A-Z a-z 0-9 _ -), also given to setWebhook
 #   TELEGRAM_CHAT_ID         the chats allowed to talk to the bot: ids or @channel names, comma-separated
 #   GEMINI_API_KEY           from Google AI Studio (optional: without it, only the slash commands answer)
+#   QUANTLENS_HOLDINGS       optional, V6.0: your holdings for /portfolio alone, e.g. "D05.SI 40, BRK-B 30, BTC-USD 30"
+#                            (weights only; shown only in a private chat with the bot)
 
 [observability]
 enabled = true

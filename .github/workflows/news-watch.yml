@@ -1,0 +1,106 @@
+name: News watch (hourly alerts)
+
+# V6.0. Every hour on weekdays (00:17-21:17 UTC, which is 08:17-05:17 SGT: the SGX session, then
+# the US pre-market, session and close) and every six hours at weekends, this reads the Yahoo
+# Finance RSS feed of every watchlist asset and of the related names in scripts/news_watch.json,
+# applies the major-news and market-shock rules in scripts/news_watch.py, and sends an alert to
+# Telegram when one fires. Most runs send nothing: the rules are built to fire rarely.
+#
+#   scan     no secrets: the feeds, today's moves and the rules
+#   alert    Telegram, and the optional Gemini second check (it can only stop an alert, never add one)
+#   record   commits data/alerts.json to the default branch, only when an alert was recorded
+#   publish  force-pushes news.json (the bot's /news) as the one commit of the `live` branch, so the
+#            hourly refresh never adds history to the default branch
+#
+# Secrets, all optional: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (the daily briefing's; without them
+# alerts are recorded but not sent) and GEMINI_API_KEY (the second check; without it the rules decide).
+# Repository variables, all optional: GEMINI_MODEL, QUANTLENS_ALERT_TZ (default Asia/Singapore) and
+# QUANTLENS_QUIET_HOURS (default 23-7: a major alert in those hours arrives silently; a critical one never does).
+
+on:
+  schedule:
+    - cron: "17 0-21 * * 1-5"
+    - cron: "17 1,7,13,19 * * 0,6"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-watch
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  watch:
+    name: Scan the news and send alerts
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: scripts/requirements-news.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install the watch's dependencies
+        run: python -m pip install -r scripts/requirements-news.txt
+
+      - name: Scan the feeds and today's moves (no secrets)
+        run: python scripts/news_watch.py --scan --out "$RUNNER_TEMP/news_scan.json"
+
+      # The secrets are given to this step alone. It writes data/alerts.json only after delivery,
+      # and the next step commits it at once, so an alert is never sent twice.
+      - name: Second check and alerts
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          QUANTLENS_ALERT_TZ: ${{ vars.QUANTLENS_ALERT_TZ }}
+          QUANTLENS_QUIET_HOURS: ${{ vars.QUANTLENS_QUIET_HOURS }}
+        run: python scripts/news_watch.py --alert --scan-file "$RUNNER_TEMP/news_scan.json" --news-out "$RUNNER_TEMP/news.json"
+
+      - name: Record the alert log
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git add data/alerts.json
+          if git diff --cached --quiet; then
+            echo "No new alerts."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data: alert log ($(date -u +%Y-%m-%dT%H:%MZ))"
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "$BRANCH" && git push origin "HEAD:$BRANCH"; then
+              exit 0
+            fi
+            sleep $((attempt * 10))
+          done
+          echo "::error::The alert log could not be pushed: the next run will not know these alerts were sent."
+          exit 1
+
+      - name: Publish news.json to the live branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          blob=$(git hash-object -w "$RUNNER_TEMP/news.json")
+          tree=$(printf '100644 blob %s\tnews.json\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" -m "news: $(date -u +%Y-%m-%dT%H:%MZ)")
+          git push --force origin "$commit:refs/heads/live"

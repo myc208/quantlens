@@ -26,11 +26,16 @@
  * V5.2 adds the allocation on the Decision Radar: its weight in each health tier and in possible
  * dividend traps, and how far it would be from today's closes if every medium stop were hit at
  * once, from app.portfolioRadar(). Like the rest of the tab it reads the weights in the URL.
+ *
+ * V6.0 adds the mix's income over the past year (app.income(): the weighted trailing yield, who
+ * went ex-dividend in which month, the next ex-dates) and "Download CSV", which saves one row per
+ * holding with every figure of the tab, built in the browser.
  */
 
 import { MAX_PORTFOLIO_ASSETS, hasCustomPortfolio } from '../core/store.js';
 import { isNum } from '../core/precisionMath.js';
 import { valueOf } from '../core/derivationTracer.js';
+import { toCsv, csvFilename, downloadCsv } from '../core/csvExport.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -59,6 +64,36 @@ export function roundAllocation(allocation) {
 }
 
 /** A "nice" axis step (1, 2 or 5 times a power of ten) for about `count` ticks. */
+/**
+ * The tab as CSV rows (V6.0): one row per holding with its weight, the period statistics (when the
+ * calculation is done), the Decision Radar columns and the income figures, then the mix.
+ */
+export function portfolioCsvRows({ weights, assets, contributions = [], radarHoldings = [], income = null, rangeShort, stopSum = null }) {
+  const total = weights.reduce((sum, entry) => sum + entry.weight, 0);
+  const by = (list) => Object.fromEntries(list.map((entry) => [entry.ticker, entry]));
+  const risk = by(contributions);
+  const radar = by(radarHoldings);
+  const paid = by(income && income.ok ? income.holdings : []);
+  const pctOf = (value) => (isNum(value) ? value * 100 : null);
+  const header = ['Ticker', 'Name', 'Currency', 'Weight (%)', `Return ${rangeShort} annualised (%)`, `Volatility ${rangeShort} annualised (%)`,
+    'Adds to return (%)', 'Share of risk (%)', 'Beta to the S&P 500', 'Moves with the driver', 'Radar tier', 'Health score (0-4)', 'Dividend trap',
+    'Stop 3-6 mo (%)', 'At the stop (%)', 'Trailing 12-month yield (%)', 'Ex-dividend dates in the past year', 'Next ex-dividend date', 'Next date estimated'];
+  const rows = weights.map((entry) => {
+    const asset = assets[entry.ticker] ?? { name: entry.ticker, currency: '' };
+    const r = risk[entry.ticker] ?? {};
+    const d = radar[entry.ticker] ?? {};
+    const p = paid[entry.ticker] ?? {};
+    const weight = total > 0 ? entry.weight / total : null;
+    return [entry.ticker, asset.name, asset.currency, pctOf(weight), pctOf(r.annualReturn), pctOf(r.annualVolatility), pctOf(r.returnContribution),
+      pctOf(r.riskShare), isNum(r.beta) ? r.beta : null, isNum(r.driverCorrelation) ? r.driverCorrelation : null, d.tier ?? null,
+      isNum(d.score) ? d.score : null, d.trap ?? null, pctOf(d.stop), isNum(d.stop) && isNum(weight) ? d.stop * weight * 100 : null,
+      pctOf(p.yield), p.exDates ? p.exDates.join(' ') : null, p.next ? p.next.date : null, p.next ? p.next.estimated : null];
+  });
+  const mix = ['Mix', 'Weighted, as shown', '', total > 0 ? 100 : null, null, null, null, null, null, null, null, null, null, null,
+    pctOf(stopSum), pctOf(income && income.ok ? income.weightedYield : null), null, null, null];
+  return [header, ...rows, mix];
+}
+
 function niceStep(range, count) {
   const raw = range / Math.max(1, count);
   if (!(raw > 0)) return 1;
@@ -103,6 +138,9 @@ export function mountPortfolioSandbox(root, app) {
       <div>
         <h1 class="matrix__title" id="portfolio-title">Portfolio sandbox</h1>
         <p class="matrix__sub">What this mix would have done over the last ${esc(range.label)}, in ${esc(state.currency)}. Weights are percentages only: no amount of money is entered, stored or shared.</p>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn--sm" data-action="csv" data-key="pf|csv" title="Save one row per holding, with every figure of this tab, as a CSV file">Download CSV</button>
       </div>`;
   }
 
@@ -519,6 +557,56 @@ export function mountPortfolioSandbox(root, app) {
   /* Results: sample of alternative mixes                                */
   /* ------------------------------------------------------------------ */
 
+  /* ------------------------------------------------------------------ */
+  /* Results: income over the past year (V6.0)                           */
+  /* ------------------------------------------------------------------ */
+
+  function incomeBlock() {
+    const income = app.income();
+    if (!income || !income.ok) return '';
+    const yieldText = (value) => (isNum(value) ? pct(value, 2) : 'N/A');
+    const next = income.upcoming[0];
+    const calendar = income.calendar.map((cell) => `
+      <li class="income-month${cell.tickers.length ? ' income-month--paid' : ''}">
+        <span class="income-month__name">${esc(cell.name)}</span>
+        <span class="income-month__who">${cell.tickers.length ? esc(cell.tickers.join(', ')) : '–'}</span>
+      </li>`).join('');
+    const rows = income.holdings.map((holding) => `
+      <tr>
+        <th scope="row">${esc(holding.ticker)}</th>
+        <td>${esc(pct(holding.weight, 1))}</td>
+        <td>${holding.payments ? esc(yieldText(holding.yield)) : '<span class="cell__sub">None</span>'}</td>
+        <td>${holding.payments}</td>
+        <td>${holding.last ? `${esc(h.shortDate(holding.last.date, true))} <span class="cell__sub">${esc(h.formatNumber(holding.last.amount, 4))} ${esc(holding.currency ?? '')}</span>` : '<span class="cell__sub">–</span>'}</td>
+        <td>${holding.next ? `${esc(h.shortDate(holding.next.date, true))}${holding.next.estimated ? ' <span class="cell__sub">(estimated)</span>' : ''}` : '<span class="cell__sub">–</span>'}</td>
+      </tr>`).join('');
+    const listed = (tickers) => (tickers.length ? listNames(tickers) : 'none');
+    return `
+      <section class="card portfolio__panel" aria-labelledby="pf-income-title">
+        <div class="sandbox__block-title">
+          <h2 class="panel-title" id="pf-income-title">Income over the past year</h2>
+          <span class="field__hint">Dividends with an ex-date in the 365 days to each holding's last close, over that close. It describes the past: next year may pay more, less or nothing. It ignores the time range.</span>
+        </div>
+        <div class="stat-grid">
+          <div class="stat income-stat"><span class="stat__label">Weighted trailing yield</span><span class="stat__value">${esc(yieldText(income.weightedYield))}</span>
+            <span class="stat__note">Σ weight × yield; a holding that paid nothing counts as 0%</span></div>
+          <div class="stat income-stat"><span class="stat__label">Paid a dividend</span><span class="stat__value">${income.payers.length} of ${income.holdings.length}</span>
+            <span class="stat__note">${esc(income.nonPayers.length ? `None from ${listed(income.nonPayers)}` : 'Every holding paid at least once')}</span></div>
+          <div class="stat income-stat"><span class="stat__label">Next ex-dividend</span><span class="stat__value">${next ? esc(next.ticker) : '–'}</span>
+            <span class="stat__note">${next ? esc(`${h.shortDate(next.date, true)}${next.estimated ? ', estimated from the payment rhythm' : ''}`) : 'No upcoming date listed or estimable'}</span></div>
+        </div>
+        <h3 class="income-calendar__title">Ex-dividend months, past 12 months</h3>
+        <ol class="income-calendar" aria-label="Which holdings went ex-dividend in each month of the past year">${calendar}</ol>
+        <div class="table-scroll">
+          <table class="data-table">
+            <caption class="sr-only">Each holding's weight, trailing 12-month dividend yield, payments in the past year, last ex-dividend date and amount, and next ex-dividend date</caption>
+            <thead><tr><th scope="col">Asset</th><th scope="col">Weight</th><th scope="col">Yield (12 mo)</th><th scope="col">Payments</th><th scope="col">Last ex-date</th><th scope="col">Next ex-date</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </section>`;
+  }
+
   function mixText(candidate) {
     return roundAllocation(candidate.allocation).filter((entry) => entry.weight > 0)
       .map((entry) => `${entry.ticker} ${entry.weight}%`).join(' · ');
@@ -802,7 +890,8 @@ export function mountPortfolioSandbox(root, app) {
         </div>
         ${tiles(analysis, state)}
         ${crashBlock(state)}
-        ${radarBlock(state)}`;
+        ${radarBlock(state)}
+        ${incomeBlock()}`;
       return;
     }
 
@@ -830,6 +919,7 @@ export function mountPortfolioSandbox(root, app) {
         </div>` : ''}
       ${crashBlock(state)}
       ${radarBlock(state)}
+      ${incomeBlock()}
       ${riskBlock(analysis, state)}
       ${frontierBlock(analysis, frontier, state)}`;
 
@@ -912,6 +1002,20 @@ export function mountPortfolioSandbox(root, app) {
       case 'remove':
         store.dispatch(actions.removePortfolioAsset(control.dataset.ticker));
         break;
+      case 'csv': {
+        const state = store.getState();
+        const job = app.portfolio();
+        const analysis = job.result && job.result.analysis && job.result.analysis.ok ? job.result.analysis : null;
+        const radar = app.portfolioRadar();
+        const stops = radar && radar.ok ? radar.metrics.portfolioStopLoss : null;
+        const text = toCsv(portfolioCsvRows({
+          weights: job.weights, assets: state.snapshot.byTicker, contributions: analysis ? analysis.contributions : [],
+          radarHoldings: radar && radar.ok ? radar.holdings : [], income: app.income(), rangeShort: job.range.short,
+          stopSum: stops && stops.status === 'ok' ? stops.value : null,
+        }));
+        downloadCsv(csvFilename('portfolio', state.snapshot.generatedAt), text);
+        break;
+      }
       case 'equalise':
         store.dispatch(actions.equalisePortfolio());
         break;

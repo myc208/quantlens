@@ -1,0 +1,6 @@
+# Dependencies of scripts/news_watch.py, the hourly news watch (V6.0): a subset of requirements.txt
+# with the same pins, so the hourly job installs in seconds (no Prophet).
+#
+#   pip install -r scripts/requirements-news.txt
+yfinance>=1.8
+vaderSentiment==3.3.2

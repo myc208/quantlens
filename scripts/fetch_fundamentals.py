@@ -195,6 +195,7 @@ NEWS_WINDOW = timedelta(hours=24)  # ...provided they are less than this far apa
 NEWS_STALE_AFTER = timedelta(days=7)
 NEWS_MAX_BYTES = 2_000_000
 NEWS_TITLE_LIMIT = 300
+NEWS_SUMMARY_LIMIT = 500
 SENTIMENT_THRESHOLD = 0.05       # VADER's conventional cut-off for positive / negative
 
 # --- Events (stocks only) ------------------------------------------------------------
@@ -375,7 +376,17 @@ BOT_CONTEXT_UNITS = {
 }
 BOT_CONTEXT_TIERS = {"Healthy", "Neutral", "Dead Money"}
 # Every trigger record's kind, in the ⚡ block's order (V5.2 adds stress and tier).
-TRIGGER_KINDS = ("macro", "vix", "stress", "move", "flip", "tier", "earnings", "tone")
+TRIGGER_KINDS = ("macro", "vix", "stress", "alert", "move", "reaction", "flip", "tier", "earnings", "tone")
+ALERTS_PATH = REPO_ROOT / "data" / "alerts.json"   # V6.0: written by scripts/news_watch.py, read by the briefing
+ALERTS_SCHEMA = "quantlens.alerts/1"
+BRIEFING_ALERT_HOURS = 24        # alerts sent this many hours before the briefing are repeated in its ⚡ block
+BRIEFING_MAX_ALERTS = 4
+BRIEFING_MAX_REACTIONS = 4
+# V6.0 checkpoint 2: the Sunday week in review, and the private holdings alerts.
+BRIEFING_WEEK_MOVERS = 3         # biggest weekly risers and fallers named in the review
+BRIEFING_WEEK_MIN_MOVE = 0.02    # ...when they moved at least this much
+BRIEFING_WEEK_MAX_CHANGES = 6    # tier and trend changes listed before "+N more"
+HOLDINGS_SCRIPT = REPO_ROOT / "scripts" / "holdings.mjs"
 BOT_CONTEXT_STRESS_STATES = {"Calm", "Cautious", "Stressed", None}
 BOT_CONTEXT_STOP_KEYS = ["init", "breakeven", "trail", "initPrice", "breakevenPrice", "trailPrice"]
 # A Telegram chat id: a user or group number (groups and channels are negative), or a public @channel.
@@ -1041,7 +1052,10 @@ def empty_news(note: str | None) -> dict[str, Any]:
 
 
 def parse_rss(data: bytes) -> list[dict[str, Any]]:
-    """Parse an RSS 2.0 document into ``[{title, link, published}]``.
+    """Parse an RSS 2.0 document into ``[{title, link, published, summary}]``.
+
+    ``summary`` (V6.0) is the item's description, plain text and at most NEWS_SUMMARY_LIMIT
+    characters, or None: the hourly news watch gives it to its second check, and no file stores it.
 
     Documents that declare a DOCTYPE or entities are rejected outright: a news
     feed has no need for them, and they are the vector for XML entity attacks.
@@ -1066,10 +1080,12 @@ def parse_rss(data: bytes) -> list[dict[str, Any]]:
         if key in seen:
             continue
         seen.add(key)
+        summary = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html.unescape(item.findtext("description") or ""))).strip()
         headlines.append({
             "title": title[:NEWS_TITLE_LIMIT],
             "link": link if link.startswith("https://") and len(link) <= 2000 else None,
             "published": published.astimezone(timezone.utc),
+            "summary": summary[:NEWS_SUMMARY_LIMIT] or None,
         })
     return headlines
 
@@ -3125,8 +3141,24 @@ def compute_signals(snapshot_path: Path) -> list[dict[str, Any]] | None:
             {"date": state["date"], "tier": state.get("tier") if state.get("tier") in BOT_CONTEXT_TIERS else None,
              "score": state["score"] if whole(state.get("score")) and state["score"] <= 4 else None}
             for state in (tiers if isinstance(tiers, list) else []) if isinstance(state, dict) and is_iso_date(state.get("date"))]
+        week = row.get("week")
+        week_behind = None
+        if isinstance(week, dict) and is_iso_date(week.get("from")) and is_finite_number(week.get("move")):
+            week_behind = {"from": week["from"], "move": week["move"],
+                           "tierFrom": week.get("tierFrom") if week.get("tierFrom") in BOT_CONTEXT_TIERS else None,
+                           "trendFrom": week.get("trendFrom") if week.get("trendFrom") in TREND_REGIMES else None}
+        reaction = row.get("lastReaction")
+        last_reaction = None
+        if (isinstance(reaction, dict) and is_iso_date(reaction.get("date")) and is_iso_date(reaction.get("reactionDate"))
+                and is_finite_number(reaction.get("move"))):
+            last_reaction = {"date": reaction["date"], "reactionDate": reaction["reactionDate"],
+                             "timing": reaction["timing"] if reaction.get("timing") in EARNINGS_TIMINGS else None,
+                             "move": reaction["move"], "typical": finite_or_none(reaction.get("typical")),
+                             "ratio": finite_or_none(reaction.get("ratio")),
+                             "count": reaction["count"] if whole(reaction.get("count")) else 0}
         signals.append({
             "ticker": row["ticker"], "name": name, "trend": trend, "trendHistory": trend_history, "tierHistory": tier_history,
+            "lastReaction": last_reaction, "week": week_behind,
             "technical": finite_or_none(row.get("technical")), "fundamental": finite_or_none(row.get("fundamental")),
             "assetClass": row.get("assetClass") if row.get("assetClass") in ASSET_CLASSES else None,
             "market": market,
@@ -3573,11 +3605,57 @@ def tone_text(shift: dict[str, Any]) -> str:
     return f"{shift['ticker']} {tone_change(shift)} ({signed(shift['before'])} → {signed(shift['after'])})"
 
 
+def recent_alerts(path: Path, now: datetime, hours: int = BRIEFING_ALERT_HOURS) -> list[dict[str, Any]]:
+    """V6.0: the alerts the hourly news watch delivered in the last `hours` (data/alerts.json), newest
+    first, as trigger records. Dismissed and unsent ones are left out; a missing or unreadable log is
+    an empty list, so the briefing never depends on the watch."""
+    document = load_previous(path) if path.exists() else None
+    alerts = document.get("alerts") if isinstance(document, dict) and document.get("schema") == ALERTS_SCHEMA else None
+    records = []
+    for alert in alerts if isinstance(alerts, list) else []:
+        at = parse_timestamp(alert.get("at")) if isinstance(alert, dict) else None
+        if at is None or not timedelta(0) <= now - at <= timedelta(hours=hours):
+            continue
+        if alert.get("delivery") not in {"sent", "sent-plain", "partial"} or alert.get("kind") not in {"news", "shock"}:
+            continue
+        record = {"kind": "alert", "type": alert["kind"], "id": str(alert.get("id")), "ticker": str(alert.get("ticker")),
+                  "name": str(alert.get("name")), "severity": alert.get("severity"), "at": alert["at"]}
+        if alert["kind"] == "news":
+            record.update(label=alert.get("label"), title=alert.get("title"), link=alert.get("link"))
+        else:
+            record.update(move=alert.get("move") if is_finite_number(alert.get("move")) else None, vix=bool(alert.get("vix")),
+                          price=alert.get("price") if is_finite_number(alert.get("price")) else None)
+        records.append(record)
+    records.sort(key=lambda record: record["at"], reverse=True)
+    return records
+
+
+def alert_text(alert: dict[str, Any]) -> str:
+    """'🚨 AMD fraud or charges' or '⚠️ S&P 500 −3.4% on the day' (V6.0)."""
+    icon = "🚨" if alert.get("severity") == "critical" else "⚠️"
+    if alert["type"] == "news":
+        return f"{icon} {alert['ticker']} {str(alert.get('label') or 'news').lower()}"
+    if alert.get("vix") and alert.get("price") is not None:
+        return f"{icon} VIX at {alert['price']:.1f}"
+    move = f" {percent(alert['move'])} on the day" if alert.get("move") is not None else ""
+    return f"{icon} {alert['name']}{move}"
+
+
+def reaction_text(reaction: dict[str, Any]) -> str:
+    """'MU +12.4% (2.1× its typical ±5.9%)', or '... (too few past releases to compare)' (V6.0)."""
+    if reaction.get("typical") is None or reaction.get("ratio") is None:
+        return f"{reaction['ticker']} {percent(reaction['move'])} (too few past releases to compare)"
+    return f"{reaction['ticker']} {percent(reaction['move'])} ({reaction['ratio']:.1f}× its typical ±{reaction['typical'] * 100:.1f}%)"
+
+
 def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], shifts: list[dict[str, Any]] | None,
-                     previous: dict[str, Any] | None, now: datetime, weekend: bool) -> list[dict[str, Any]]:
+                     previous: dict[str, Any] | None, now: datetime, weekend: bool,
+                     alerts: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Everything the ⚡ block reports, as records (V3.4): the Telegram message renders them and
     data/bot_context.json stores them, so the two can never disagree. In the block's order:
-    macro (T4), vix (T2), stress (T8), move (T1), flip (T6), tier (T7), earnings (T3), tone (T5)."""
+    macro (T4), vix (T2), stress (T8), alert (T9, V6.0: what the hourly news watch sent in the last
+    24 hours), move (T1), reaction (T10, V6.0: an earnings release's reaction session), flip (T6),
+    tier (T7), earnings (T3), tone (T5)."""
     triggers: list[dict[str, Any]] = []
     # T4: an FOMC decision or CPI release within 48 hours.
     for event in calendar_events(snapshot):
@@ -3600,12 +3678,23 @@ def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], sh
     backdrop = stress_change(snapshot, previous)
     if backdrop is not None:
         triggers.append({"kind": "stress", **backdrop})
+    # T9 (V6.0): the alerts the hourly news watch sent in the last 24 hours, so a silent one is not missed.
+    triggers.extend(alerts or [])
     # T1: beyond 2.5σ, or a 10% day (15% crypto, 5% ETFs); once per new session, crypto only at weekends.
     before = previous_dates(previous)
     for row in big_moves(signals, before, weekend):
         rule = "both" if beyond_sigma(row) and beyond_size(row) else "sigma" if beyond_sigma(row) else "size"
         triggers.append({"kind": "move", "ticker": row["ticker"], "assetClass": row.get("assetClass"), "dailyReturn": row["dailyReturn"],
                          "zScore": row.get("zScore"), "threshold": move_threshold(row), "rule": rule, "date": row.get("quoteAsOf")})
+    # T10 (V6.0): the new session was an earnings release's reaction session; against the releases before it.
+    if not weekend:
+        reacted = [row for row in signals if row.get("tradable") and row.get("lastReaction") and new_session(row, before)
+                   and row["lastReaction"]["reactionDate"] == row.get("quoteAsOf")]
+        for row in sorted(reacted, key=lambda row: (-abs(row["lastReaction"]["move"]), row["ticker"])):
+            reaction = row["lastReaction"]
+            triggers.append({"kind": "reaction", "ticker": row["ticker"], "date": reaction["date"], "reactionDate": reaction["reactionDate"],
+                             "timing": reaction["timing"], "move": reaction["move"], "typical": reaction["typical"],
+                             "ratio": reaction["ratio"], "count": reaction["count"]})
     # T6: a trend flip across the 200-day average or the 20/50-day EMA cross, held for two closes.
     for flip in trend_flips(signals, before, weekend):
         triggers.append({"kind": "flip", **flip})
@@ -3649,12 +3738,22 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
             lines.append(fmt.text(f"• Mood settled back to {word} after {run}"))
     for change in by_kind["stress"]:
         lines.append(fmt.text(f"• {stress_text(change)}"))
+    alerts = by_kind["alert"]
+    if alerts:
+        shown = " · ".join(alert_text(alert) for alert in alerts[:BRIEFING_MAX_ALERTS])
+        extra = f" · +{len(alerts) - BRIEFING_MAX_ALERTS} more" if len(alerts) > BRIEFING_MAX_ALERTS else ""
+        lines.append(fmt.text(f"• Alerts sent in the last 24 h: {shown}{extra} (/alerts)"))
     moves = by_kind["move"]
     if moves:
         shown = " · ".join(move_text(move) for move in moves[:BRIEFING_MAX_MOVES])
         extra = f" · +{len(moves) - BRIEFING_MAX_MOVES} more" if len(moves) > BRIEFING_MAX_MOVES else ""
         lines.append(fmt.text(f"• Big moves: {shown}{extra}"))
         seen["moves"] = {move["ticker"] for move in moves}
+    reactions = by_kind["reaction"]
+    if reactions:
+        shown = " · ".join(reaction_text(reaction) for reaction in reactions[:BRIEFING_MAX_REACTIONS])
+        extra = f" · +{len(reactions) - BRIEFING_MAX_REACTIONS} more" if len(reactions) > BRIEFING_MAX_REACTIONS else ""
+        lines.append(fmt.text(f"• Earnings reactions: {shown}{extra}"))
     flips = by_kind["flip"]
     if flips:
         shown = " · ".join(flip_text(flip) for flip in flips[:BRIEFING_MAX_FLIPS])
@@ -3681,9 +3780,10 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
 
 
 def briefing_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], shifts: list[dict[str, Any]] | None,
-                      previous: dict[str, Any] | None, now: datetime, weekend: bool, fmt: BriefingFormat) -> tuple[list[str], dict[str, set]]:
+                      previous: dict[str, Any] | None, now: datetime, weekend: bool, fmt: BriefingFormat,
+                      alerts: list[dict[str, Any]] | None = None) -> tuple[list[str], dict[str, set]]:
     """The ⚡ block: only what happened or is about to."""
-    return render_triggers(collect_triggers(snapshot, signals, shifts, previous, now, weekend), fmt)
+    return render_triggers(collect_triggers(snapshot, signals, shifts, previous, now, weekend, alerts), fmt)
 
 
 def tally_text(rows: list[dict[str, Any]]) -> str:
@@ -3892,10 +3992,55 @@ def footer_lines(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]] 
     return lines
 
 
+def is_review_run(now: datetime) -> bool:
+    """The Sunday edition (V6.0): the weekend run that lands on a Sunday in Singapore, the Saturday
+    evening run in UTC, adds the week in review to the week ahead."""
+    return is_weekend_run(now) and pd.Timestamp(now).tz_convert(MARKET_TIMEZONES["SG"]).weekday() == 6
+
+
+def listed(items: list[str], cap: int) -> str:
+    """'a · b · c', or the first `cap` and '+N more'."""
+    return " · ".join(items[:cap]) + (f" · +{len(items) - cap} more" if len(items) > cap else "")
+
+
+def week_review_lines(signals: list[dict[str, Any]], week_alerts: list[dict[str, Any]] | None, fmt: BriefingFormat) -> list[str]:
+    """The Sunday week in review (V6.0): the week's biggest risers and fallers, the Decision Radar
+    tier and trend regime changes since the last close a week earlier, and the week's alerts."""
+    rows = [row for row in signals if row.get("tradable") and isinstance(row.get("week"), dict)]
+    if not rows:
+        return []
+    lines = ["", fmt.bold("📅 The week in review")]
+    up = sorted((row for row in rows if row["week"]["move"] >= BRIEFING_WEEK_MIN_MOVE), key=lambda row: -row["week"]["move"])
+    down = sorted((row for row in rows if row["week"]["move"] <= -BRIEFING_WEEK_MIN_MOVE), key=lambda row: row["week"]["move"])
+    for label, group in (("Up most", up), ("Down most", down)):
+        if group:
+            lines.append(fmt.text(f"• {label}: " + " · ".join(f"{row['ticker']} {percent(row['week']['move'])}"
+                                                            for row in group[:BRIEFING_WEEK_MOVERS])))
+    if not up and not down:
+        lines.append(fmt.text(f"• A quiet week: no watchlist asset moved {percent(BRIEFING_WEEK_MIN_MOVE, 0).lstrip('+')} either way."))
+    tiers = []
+    for row in rows:
+        now_tier = (row.get("tierHistory") or [{}])[-1].get("tier")
+        if row["week"]["tierFrom"] and now_tier and now_tier != row["week"]["tierFrom"]:
+            tiers.append(f"{row['ticker']} {row['week']['tierFrom']} → {now_tier}")
+    lines.append(fmt.text(f"• Health tier changes: {listed(tiers, BRIEFING_WEEK_MAX_CHANGES)}" if tiers else "• Health tiers: no changes"))
+    trends = [f"{row['ticker']} {row['week']['trendFrom']} → {row['trend']}" for row in rows
+              if row["week"]["trendFrom"] and row.get("trend") and row["trend"] != row["week"]["trendFrom"]]
+    if trends:
+        lines.append(fmt.text(f"• Trend regime changes: {listed(trends, BRIEFING_WEEK_MAX_CHANGES)}"))
+    if week_alerts:
+        lines.append(fmt.text(f"• Alerts this week: {listed([alert_text(alert) for alert in week_alerts], BRIEFING_MAX_ALERTS)} (/alerts)"))
+    else:
+        lines.append(fmt.text("• No major-news or market-shock alerts this week."))
+    lines.append(fmt.italic("Moves run from the last close at least a week earlier (seven days for crypto). A description of the week, not a forecast."))
+    return lines
+
+
 def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]] | None,
                    shifts: list[dict[str, Any]] | None, outcome: str, failed_step: str | None,
                    now: datetime, links: list[tuple[str, str]], fmt: BriefingFormat,
-                   previous: dict[str, Any] | None = None) -> str:
+                   previous: dict[str, Any] | None = None, alerts: list[dict[str, Any]] | None = None,
+                   week_alerts: list[dict[str, Any]] | None = None) -> str:
     """The message: risk first, bucketed, signal only.
 
     Weekday: the regime, a ⚡ block that appears only when something happened, three
@@ -3904,7 +4049,8 @@ def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]
     snapshot before this run; it keeps a weekend from repeating Friday's triggers.
     """
     weekend = is_weekend_run(now)
-    title = "QuantLens · week ahead" if weekend else "QuantLens daily briefing"
+    review = is_review_run(now)
+    title = "QuantLens · week in review and week ahead" if review else "QuantLens · week ahead" if weekend else "QuantLens daily briefing"
     lines = [fmt.bold(title) + fmt.text(" · " + now.strftime("%a %d %b %Y").replace(" 0", " "))]
     # Data that failed a check is not reported: the regime and the signals follow the same rule.
     held_back = outcome == "failed" and failed_step not in {"data refresh", "commit"}
@@ -3919,12 +4065,14 @@ def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]
         lines += ["", fmt.text(status)]
     if has_data:
         rows = signals or []
-        triggers, seen = briefing_triggers(snapshot, rows, shifts, previous, now, weekend, fmt)
+        triggers, seen = briefing_triggers(snapshot, rows, shifts, previous, now, weekend, fmt, alerts)
         if triggers:
             # V5.2: "Worth knowing", not "What happened": the block also holds FOMC, CPI and earnings still ahead.
             lines += ["", fmt.bold("⚡ Worth knowing today")] + triggers
         if not signals:
             lines += ["", fmt.text("Signals are unavailable in this run (the engines could not be run).")]
+        if review and rows:
+            lines += week_review_lines(rows, week_alerts, fmt)
         if weekend:
             lines += week_ahead_sections(snapshot, rows, now, seen, fmt)
         else:
@@ -3940,11 +4088,14 @@ def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]
 
 
 def send_telegram(text: str, token: str, chat_id: str, parse_mode: str | None,
-                  opener: Callable[..., Any] | None = None) -> tuple[bool, int | None, str | None]:
-    """POST one message. Returns (delivered, HTTP status or None, Telegram's description)."""
+                  opener: Callable[..., Any] | None = None, silent: bool = False) -> tuple[bool, int | None, str | None]:
+    """POST one message. Returns (delivered, HTTP status or None, Telegram's description).
+    ``silent`` (V6.0) delivers it without a sound: the news watch's quiet hours."""
     body: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if parse_mode:
         body["parse_mode"] = parse_mode
+    if silent:
+        body["disable_notification"] = True
     request = urllib.request.Request(
         TELEGRAM_API.format(token=urllib.parse.quote(token, safe=":")),
         data=json.dumps(body).encode("utf-8"),
@@ -3989,14 +4140,16 @@ def parse_chat_ids(raw: str | None) -> tuple[list[str], int]:
 
 def send_to_recipient(texts: dict[bool, str], token: str, chat_id: str, label: str,
                       opener: Callable[..., Any] | None, pause: Callable[[float], None],
-                      redact: Callable[[str | None], str]) -> str:
+                      redact: Callable[[str | None], str], what: str = "the daily briefing", silent: bool = False) -> str:
     """Send one briefing to one chat: Markdown first, plain text if Telegram rejects the formatting,
-    one retry on a network or server error. Returns 'sent', 'sent-plain' or 'failed'. Logs only `label`."""
+    one retry on a network or server error. Returns 'sent', 'sent-plain' or 'failed'. Logs only `label`.
+    ``what`` names the message in warnings and ``silent`` sends it without a sound (V6.0, the news watch)."""
     for markdown in (True, False):
         status = None
         description = None
         for attempt in range(2):
-            delivered, status, description = send_telegram(texts[markdown], token, chat_id, "MarkdownV2" if markdown else None, opener)
+            delivered, status, description = send_telegram(texts[markdown], token, chat_id, "MarkdownV2" if markdown else None, opener,
+                                                            silent=silent)
             if delivered:
                 return "sent" if markdown else "sent-plain"
             transient = status is None or status == 429 or status >= 500
@@ -4005,9 +4158,9 @@ def send_to_recipient(texts: dict[bool, str], token: str, chat_id: str, label: s
             pause(3.0)
         if status == 400 and markdown:
             # Usually a formatting problem: send the same content without Markdown.
-            warn(f"Telegram rejected the Markdown briefing for {label} ({redact(description)}); retrying as plain text")
+            warn(f"Telegram rejected the Markdown version of {what} for {label} ({redact(description)}); retrying as plain text")
             continue
-        warn(f"the daily briefing was not delivered to {label}: HTTP {status or '-'} {redact(description)}")
+        warn(f"{what} was not delivered to {label}: HTTP {status or '-'} {redact(description)}")
         return "failed"
     return "failed"
 
@@ -4015,7 +4168,7 @@ def send_to_recipient(texts: dict[bool, str], token: str, chat_id: str, label: s
 def deliver_briefing(snapshot_path: Path, previous_path: Path | None, env: dict[str, str],
                      opener: Callable[..., Any] | None = None, now: datetime | None = None,
                      signals_source: Callable[[Path], list[dict[str, Any]] | None] = compute_signals,
-                     pause: Callable[[float], None] = time.sleep) -> str:
+                     pause: Callable[[float], None] = time.sleep, alerts_path: Path = ALERTS_PATH) -> str:
     """Build the briefing once and send it to every recipient in TELEGRAM_CHAT_ID.
 
     Returns 'skipped' (not configured), 'sent' (every recipient, as Markdown),
@@ -4052,9 +4205,11 @@ def deliver_briefing(snapshot_path: Path, previous_path: Path | None, env: dict[
             shifts = sentiment_shifts(previous, snapshot)
         moment = now or datetime.now(timezone.utc)
         links = briefing_links(env)
+        alerts = recent_alerts(alerts_path, moment)
+        week_alerts = recent_alerts(alerts_path, moment, hours=24 * 7) if is_review_run(moment) else None
         # Build both versions once: every recipient gets the same message.
         texts = {markdown: build_briefing(snapshot, signals, shifts, outcome, failed_step, moment, links, BriefingFormat(markdown),
-                                          previous=previous)
+                                          previous=previous, alerts=alerts, week_alerts=week_alerts)
                  for markdown in (True, False)}
 
         results = []
@@ -4127,7 +4282,8 @@ def _rounded(value: Any) -> Any:
 
 
 def build_bot_context(snapshot_path: Path, previous: dict[str, Any] | None, now: datetime,
-                      signals: list[dict[str, Any]] | None = None, engine: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                      signals: list[dict[str, Any]] | None = None, engine: dict[str, Any] | None = None,
+                      alerts_path: Path = ALERTS_PATH) -> dict[str, Any] | None:
     """data/bot_context.json: the engines' summary (bot_context.mjs) plus the triggers, computed by
     the very functions the Telegram briefing uses, and the next 30 days of events."""
     snapshot = load_previous(snapshot_path)
@@ -4139,7 +4295,7 @@ def build_bot_context(snapshot_path: Path, previous: dict[str, Any] | None, now:
     if signals is None or not isinstance(engine, dict):
         return None
     shifts = sentiment_shifts(previous, snapshot) if previous else None
-    triggers = collect_triggers(snapshot, signals, shifts, previous, now, is_weekend_run(now))
+    triggers = collect_triggers(snapshot, signals, shifts, previous, now, is_weekend_run(now), recent_alerts(alerts_path, now))
     return _rounded({
         "schema": BOT_CONTEXT_SCHEMA,
         "asOf": snapshot["generatedAt"],
@@ -4312,6 +4468,176 @@ def run_bot_context(settings: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# Private holdings alerts (V6.0 checkpoint 2)
+# --------------------------------------------------------------------------- #
+
+def run_holdings_check(snapshot_path: Path, holdings: str, runner: Callable[..., Any] = subprocess.run) -> dict[str, Any] | None:
+    """Run scripts/holdings.mjs with the holdings in its environment and nothing else secret (no
+    Telegram token), and parse what it prints. None, with a warning that names no holding, on failure."""
+    node = shutil.which("node")
+    if node is None:
+        warn("Node.js is not installed, so the holdings were not checked")
+        return None
+    env = {"PATH": os.environ.get("PATH", ""), "QUANTLENS_HOLDINGS": holdings}
+    for key in ("SYSTEMROOT", "HOME", "USERPROFILE", "TEMP", "TMP"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    try:
+        completed = runner([node, "--no-warnings", str(HOLDINGS_SCRIPT), str(snapshot_path)], capture_output=True, text=True,
+                           encoding="utf-8", timeout=SIGNALS_TIMEOUT, check=False, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        warn(f"the holdings check did not run: {type(exc).__name__}")
+        return None
+    if completed.returncode != 0:
+        warn(f"the holdings check failed (exit code {completed.returncode})")
+        return None
+    try:
+        report = json.loads(completed.stdout)
+    except ValueError:
+        warn("the holdings check did not print valid JSON")
+        return None
+    return report if isinstance(report, dict) and isinstance(report.get("holdings"), list) else None
+
+
+def holdings_recipients(env: dict[str, str]) -> list[str]:
+    """QUANTLENS_HOLDINGS_CHAT_ID when set; otherwise only the private chats (positive ids) in
+    TELEGRAM_CHAT_ID, so a group or a channel never sees what you hold."""
+    explicit = (env.get("QUANTLENS_HOLDINGS_CHAT_ID") or "").strip()
+    if explicit:
+        return parse_chat_ids(explicit)[0]
+    return [chat for chat in parse_chat_ids(env.get("TELEGRAM_CHAT_ID"))[0] if chat.isdigit()]
+
+
+def holding_price(value: float) -> str:
+    """1,234.50 · 59.30 · 0.4321"""
+    if abs(value) >= 1000:
+        return f"{value:,.2f}"
+    return f"{value:.4f}" if abs(value) < 1 else f"{value:.2f}"
+
+
+def holdings_events(report: dict[str, Any], before: dict[str, str], now: datetime) -> list[dict[str, Any]]:
+    """What fired on each holding's new session: its close crossed below the stop, the stop moved
+    up to stage two, or its Decision Radar tier changed. Crypto only at weekends."""
+    weekend = is_weekend_run(now)
+    events = []
+    for holding in report.get("holdings") or []:
+        if not isinstance(holding, dict) or not isinstance(holding.get("ticker"), str):
+            continue
+        if not new_session(holding, before) or (weekend and holding.get("market") != "CRYPTO"):
+            continue
+        stop = holding.get("stop") if isinstance(holding.get("stop"), dict) else None
+        if stop and stop.get("crossed"):
+            events.append({"kind": "stop", "holding": holding})
+        elif stop and stop.get("raised"):
+            events.append({"kind": "raised", "holding": holding})
+        if holding.get("tierBefore") and holding.get("tier") and holding["tierBefore"] != holding["tier"]:
+            events.append({"kind": "tier", "holding": holding})
+    return events
+
+
+TIER_MARKS = {"Healthy": "💚", "Neutral": "😐", "Dead Money": "🥀"}
+
+
+def holding_event_text(event: dict[str, Any]) -> str:
+    holding = event["holding"]
+    ticker, ccy = holding["ticker"], holding.get("currency") or ""
+    stop = holding.get("stop") or {}
+    if event["kind"] == "stop":
+        if stop.get("stage") == 2:
+            why = f"it trails {percent(stop['trail']).lstrip('+')} below the highest close since you bought, {holding_price(stop['high'])}"
+        else:
+            why = f"{percent(stop['distance']).lstrip('+')} below the {holding_price(holding['entry'])} you paid"
+        return (f"🔻 {ticker} closed at {ccy} {holding_price(stop['close'])}, below your 3-to-6-month stop at "
+                f"{holding_price(stop['levelPrice'])} ({why}).")
+    if event["kind"] == "raised":
+        return (f"⬆️ {ticker} reached its breakeven trigger, {percent(stop['breakeven'])} above the {holding_price(holding['entry'])} you paid: "
+                f"the stop now sits at your entry or higher and trails {percent(stop['trail']).lstrip('+')} below the highest close "
+                f"({holding_price(stop['levelPrice'])} today).")
+    score = f" ({holding['score']} of 4 health checks)" if isinstance(holding.get("score"), int) else ""
+    trap = " · possible dividend trap" if holding.get("trap") else ""
+    return f"{TIER_MARKS.get(holding['tier'], '•')} {ticker}: {holding['tierBefore']} → {holding['tier']} on the Decision Radar{score}{trap}"
+
+
+def holdings_message(report: dict[str, Any], events: list[dict[str, Any]], now: datetime, fmt: BriefingFormat) -> str:
+    """The private message: what fired, where every stop stands, and anything in the list that could not be read."""
+    lines = [fmt.bold("🔒 Your holdings") + fmt.text(" · " + now.strftime("%a %d %b %Y").replace(" 0", " "))]
+    lines += [fmt.text(holding_event_text(event)) for event in events]
+    holdings = [holding for holding in report.get("holdings") or [] if isinstance(holding, dict)]
+    if holdings:
+        lines += ["", fmt.bold("Where your stops stand")]
+        for holding in holdings:
+            stop = holding.get("stop")
+            if isinstance(stop, dict):
+                where = "below it" if stop.get("breached") else f"{percent(stop['gap']).lstrip('+')} above it"
+                lines.append(fmt.text(f"• {holding['ticker']} {holding_price(stop['close'])} · stop {holding_price(stop['levelPrice'])}, "
+                                      f"stage {stop['stage']}, {where}{'' if stop.get('dated') else ' (add the date bought to trail it)'}"))
+            else:
+                reason = "no price paid in the list" if holding.get("stopNote") == "no price paid" else "no stop could be sized"
+                lines.append(fmt.text(f"• {holding['ticker']}: {reason} · {holding.get('tier') or 'no tier'}"))
+    errors = [str(error)[:120] for error in report.get("errors") or []][:5]
+    if errors:
+        lines += ["", fmt.text("⚠ Part of QUANTLENS_HOLDINGS could not be used: " + "; ".join(errors))]
+    regime = report.get("regime") or "current"
+    multiplier = report.get("multiplier")
+    widened = f" (×{multiplier:.2f})" if is_finite_number(multiplier) else ""
+    lines += ["", fmt.italic(f"Medium-horizon stops from today's volatility and the {regime} regime{widened}, anchored at the price you paid. "
+                             "They trigger on closes and a gap can open through them. Only you get this message. Not advice.")]
+    return "\n".join(lines)
+
+
+def deliver_holdings(snapshot_path: Path, previous_path: Path | None, env: dict[str, str],
+                     opener: Callable[..., Any] | None = None, now: datetime | None = None,
+                     runner: Callable[..., Any] = subprocess.run, pause: Callable[[float], None] = time.sleep) -> str:
+    """Check the private holdings (the secret QUANTLENS_HOLDINGS) and message a private chat when
+    something fired: 'skipped' (not set up), 'held-back' (the data failed a check), 'quiet' (nothing
+    new), 'sent', 'partial' or 'failed'. Never raises, and never logs a holding."""
+    holdings = (env.get("QUANTLENS_HOLDINGS") or "").strip()
+    token = (env.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not holdings or not token:
+        return "skipped"
+    recipients = holdings_recipients(env)
+
+    def redact(message: str | None) -> str:
+        text = message or "no detail"
+        for secret in [token, *recipients]:
+            text = text.replace(secret, "***")
+        return text[:300]
+
+    if not recipients:
+        warn("the holdings alert was not sent: set QUANTLENS_HOLDINGS_CHAT_ID, or put your own (private) chat id in TELEGRAM_CHAT_ID")
+        return "failed"
+    try:
+        outcome, failed_step = pipeline_outcome(env)
+        if outcome == "failed" and failed_step not in {"data refresh", "commit"}:
+            LOG.info("holdings check held back: the data failed the %s", failed_step)
+            return "held-back"
+        report = run_holdings_check(snapshot_path, holdings, runner)
+        if report is None:
+            return "failed"
+        moment = now or datetime.now(timezone.utc)
+        previous = load_previous(previous_path) if previous_path is not None else None
+        events = holdings_events(report, previous_dates(previous), moment)
+        if not events and not (report.get("errors") and is_review_run(moment)):
+            LOG.info("holdings check: nothing new")
+            return "quiet"
+        texts = {markdown: holdings_message(report, events, moment, BriefingFormat(markdown)) for markdown in (True, False)}
+        results = []
+        for position, chat_id in enumerate(recipients, start=1):
+            label = f"private recipient {position} of {len(recipients)}"
+            try:
+                results.append(send_to_recipient(texts, token, chat_id, label, opener, pause, redact, what="the holdings alert"))
+            except Exception as exc:  # noqa: BLE001 - one recipient must never stop the others
+                warn(f"the holdings alert was not delivered to {label}: {type(exc).__name__}: {redact(str(exc))}")
+                results.append("failed")
+        delivered = sum(1 for result in results if result != "failed")
+        LOG.info("holdings alert: %d event%s, delivered to %d of %d", len(events), "" if len(events) == 1 else "s", delivered, len(results))
+        return "sent" if delivered == len(results) else "partial" if delivered else "failed"
+    except Exception as exc:  # noqa: BLE001 - never block the run
+        warn(f"the holdings alert was not sent: {type(exc).__name__}: {redact(str(exc))}")
+        return "failed"
+
+
 def run_notify(settings: argparse.Namespace) -> int:
     """Entry point for --notify. Always exits 0: a briefing must never block a deployment."""
     try:
@@ -4322,6 +4648,10 @@ def run_notify(settings: argparse.Namespace) -> int:
         for secret in filter(None, secrets):
             detail = detail.replace(secret, "***")
         warn(f"the daily briefing was not sent: {type(exc).__name__}: {detail[:300]}")
+    try:
+        deliver_holdings(settings.output, settings.previous, dict(os.environ))
+    except Exception as exc:  # noqa: BLE001 - deliver_holdings already never raises
+        warn(f"the holdings alert was not sent: {type(exc).__name__}")
     return 0
 
 

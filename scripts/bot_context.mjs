@@ -153,7 +153,7 @@ export function buildEngineContext(raw) {
       rotation: rotated ? cell(rotated.metrics.rotation) : { na: 'Indices are not in the rotation view: they cannot be bought.' },
       group: rotated ? rotated.group.name : null,
       beta: cell(factors.beta), ewmaVol: cell(risk.ewmaVolatility), var95: cell(risk.var95),
-      shock: shock ? { ret: round(shock.dailyReturn), z: round(shock.z, 3), date: shock.date } : { na: 'Too few returns to measure a move in σ.' },
+      shock: shock ? { ret: round(shock.dailyReturn), z: round(shock.z, 3), date: shock.date, sigmaNext: round(shock.sigmaNext, 4) } : { na: 'Too few returns to measure a move in σ.' },
       spread: cell(liquidity.spreadEstimate), amihud: cell(liquidity.amihud),
       adv: 'v' in traded ? { ...traded, ccy: liquidity.dollarVolume.meta?.currency ?? asset.currency } : traded,
       nextEarnings: events.nextEarnings && events.nextEarnings.status === 'ok'

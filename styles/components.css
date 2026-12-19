@@ -362,6 +362,207 @@ code,
   margin-top: var(--space-1);
 }
 
+/* V6.0: the news watch's alerts of the last 30 days, collapsed to one line. */
+.alert-strip {
+  margin-bottom: var(--space-3);
+}
+
+.alert-strip .banner {
+  margin-bottom: 0;
+}
+
+.alert-strip__details {
+  min-width: 0;
+  flex: 1;
+}
+
+.alert-strip__details > summary {
+  cursor: pointer;
+  list-style-position: outside;
+}
+
+.alert-strip__list {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.alert-strip__list li + li {
+  margin-top: var(--space-1);
+}
+
+.alert-strip__evidence,
+.alert-strip__note {
+  color: var(--text-secondary);
+}
+
+.alert-strip__note {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+/* ---------------- Since the snapshot before (V6.0) ---------------- */
+
+.since-strip {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.since-strip__details > summary {
+  cursor: pointer;
+}
+
+.since-strip__label {
+  font-weight: var(--weight-semibold);
+}
+
+.since-strip__quiet {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.since-strip__list {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+}
+
+.since-strip__list li + li {
+  margin-top: var(--space-1);
+}
+
+.since-strip__list ul {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.since-strip__note {
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ---------------- Portfolio income (V6.0) ---------------- */
+
+.income-stat > span {
+  display: block;
+}
+
+.income-calendar__title {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.income-calendar {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: var(--space-1);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.income-month {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+}
+
+.income-month--paid {
+  background: var(--accent-wash);
+  border-color: var(--accent-wash-strong);
+}
+
+.income-month__name {
+  font-weight: var(--weight-semibold);
+}
+
+.income-month__who {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* ---------------- News tab (V6.0) ---------------- */
+
+.news-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.news-card {
+  min-width: 0;
+}
+
+.news-card__name {
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.news-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.news-story {
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.news-story + .news-story {
+  border-top: 1px solid var(--border);
+}
+
+.news-story p {
+  margin: 0;
+}
+
+.news-story__title {
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.news-story--feed .news-story__title {
+  color: var(--text-secondary);
+  font-weight: var(--weight-regular);
+}
+
+.news-story__about {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.news-story__flag {
+  margin-top: var(--space-1);
+}
+
+.news-story__flag .badge {
+  white-space: normal;
+}
+
+.news-related__title {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-base);
+}
+
+.news-footnote {
+  margin-top: var(--space-2);
+}
+
 .tick[data-freshness="aging"] {
   border-color: var(--status-warning);
 }
@@ -770,7 +971,7 @@ code,
   margin-top: 4px;
   color: var(--text-muted);
   font-size: var(--text-xs);
-  font-weight: var(--weight-regular, 400);
+  font-weight: var(--weight-regular);
   line-height: 1.4;
 }
 

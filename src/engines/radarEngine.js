@@ -264,6 +264,53 @@ export function stopPrices(asset, close, stop) {
   return { init: at(stop.initPct, 'down'), breakeven: at(stop.breakevenPct, 'up'), trail: at(stop.trailPct, 'down') };
 }
 
+/**
+ * V6.0: the two-stage stop of a position actually held, anchored at its entry price instead of
+ * the last close (the private holdings alerts, scripts/holdings.mjs). Stage one sits the stop's
+ * distance below the entry. Once a close since the purchase date has reached the breakeven
+ * trigger above the entry, stage two holds the stop at the higher of the entry and the trail
+ * below the highest close since then. Today's distances (today's volatility and regime) are used
+ * for every session, so the level moves when they do. Without a purchase date there is no
+ * highest close to trail, and only stage one is judged.
+ * @param {{dates:string[], close:number[]}} series
+ * @param {{entry:number, since:string|null}} position
+ * @param {{initPct:number, breakevenPct:number, trailPct:number}} stop today's distances (horizonStop)
+ * @returns {{ stage:1|2, level:number, high:number|null, close:number, date:string, breached:boolean,
+ *             crossed:boolean, raised:boolean, gap:number, dated:boolean } | null}
+ *   crossed: this close is below the stop and the one before was not (or this is the first close
+ *   held); raised: this close moved the stop to stage two
+ */
+export function holdingStop(series, { entry, since = null }, stop) {
+  const dates = series && Array.isArray(series.dates) ? series.dates : [];
+  const close = series && Array.isArray(series.close) ? series.close : [];
+  if (!isNum(entry) || entry <= 0 || !stop || !isNum(stop.initPct) || !dates.length || dates.length !== close.length) return null;
+  const last = dates.length - 1;
+  const start = since ? dates.findIndex((date) => date >= since) : -1;
+  if (since && start === -1) return null; // bought after the last close
+  const levelAt = (t) => {
+    if (start === -1 || t < start) return { stage: 1, level: entry * (1 + stop.initPct), high: null };
+    let high = -Infinity;
+    for (let i = start; i <= t; i += 1) if (isNum(close[i])) high = Math.max(high, close[i]);
+    if (high >= entry * (1 + stop.breakevenPct)) return { stage: 2, level: Math.max(entry, high * (1 + stop.trailPct)), high };
+    return { stage: 1, level: entry * (1 + stop.initPct), high };
+  };
+  const today = levelAt(last);
+  const before = last > 0 && (start === -1 || last - 1 >= start) ? levelAt(last - 1) : null;
+  const breached = close[last] < today.level;
+  return {
+    stage: today.stage,
+    level: today.level,
+    high: today.high,
+    close: close[last],
+    date: dates[last],
+    breached,
+    crossed: breached && (!before || !(close[last - 1] < before.level)),
+    raised: today.stage === 2 && before !== null && before.stage === 1,
+    gap: close[last] / today.level - 1,
+    dated: start !== -1,
+  };
+}
+
 /** Ex-dividend and earnings-gap warnings, from the event engine's metrics. */
 export function radarWarnings(asset, events, stops) {
   const warnings = [];
