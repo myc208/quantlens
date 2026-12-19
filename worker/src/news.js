@@ -20,7 +20,7 @@ import { resolveTicker } from './tickers.js';
 export const NEWS_SCHEMA = 'quantlens.news/1';
 export const ALERTS_SCHEMA = 'quantlens.alerts/1';
 export const FEED_COMMANDS = new Set(['news', 'alerts']);
-export const NEWS_STALE_HOURS = 6;
+export const NEWS_STALE_HOURS = 7; // weekend scans are six hours apart
 const TIMEOUT_MS = 10000;
 const STORIES_SHOWN = 5;
 const ALERT_DAYS = 7;

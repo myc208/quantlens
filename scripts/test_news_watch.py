@@ -320,6 +320,7 @@ class ScanAndAlert(unittest.TestCase):
         log, news_doc, recorded = nw.run_alerts(scan_doc, nw.empty_log(), {}, NOW, sender, reviewer)
         self.assertEqual(nw.validate_log(log), [])
         self.assertEqual(nw.validate_news_doc(news_doc), [])
+        self.assertEqual(news_doc["feeds"], {"read": 4, "failed": ["D05.SI"]}, "for the bot's /status")
         self.assertEqual([(a["ticker"], a["delivery"], a["quiet"]) for a in recorded],
                          [("AMD", "sent", False), ("^GSPC", "sent", True), ("^VIX", "sent", True), ("NVDA", "dismissed", True)])
         self.assertEqual([silent for _texts, silent in sender.calls], [False, True, True], "a critical alert always sounds")

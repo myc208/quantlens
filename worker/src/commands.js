@@ -16,6 +16,10 @@
  *   /news [TICKER]    (V6.0) the latest stories about one asset, with links, or the whole watchlist
  *                     (news.js, from the hourly news watch's news.json)
  *   /alerts           (V6.0) the major-news and market-shock alerts of the last 7 days (news.js)
+ *   /compare A B [C]  (V6.0) two or three assets side by side in plain words (compare.js)
+ *   /portfolio …      (V6.0) an allocation on the Decision Radar, through the site's portfolio engine;
+ *                     alone, the bot's private list, in a private chat only (portfolio.js)
+ *   /status           (V6.0) data ages, failed sources and the scheduled jobs' last runs (status.js)
  *
  * Two registers, one set of numbers. The default commands translate each figure through
  * plain.js into a sentence a beginner can act on; /details prints the figures themselves. Both
@@ -31,13 +35,16 @@ import { bold, pct, fixed, sig, price, compact, longDate, dayLabel, bothClocks, 
 import { resolveTicker, watchlistLines } from './tickers.js';
 import { radarLines, plainRadarLines, radarCard, horizonLines, hasRadar } from './radar.js';
 import { FEED_COMMANDS, newsLines, alertsLines } from './news.js';
+import { compareLines } from './compare.js';
+import { portfolioLines } from './portfolio.js';
+import { statusLines } from './status.js';
 import {
   read, trendPlain, strengthPlain, betaPlain, volatilityPlain, var95Plain, liquidityPlain,
   technicalPlain, fundamentalPlain, rotationPlain, movePlain, tierPlain, pointsPlain, trapPlain,
   gapPlain, exDividendPlain, stopPlain, stopBasisPlain, regimePlain, stressPlain,
 } from './plain.js';
 
-export const COMMANDS = ['start', 'help', 'check', 'details', 'radar', 'regime', 'triggers', 'rotation', 'upcoming', 'news', 'alerts'];
+export const COMMANDS = ['start', 'help', 'check', 'details', 'compare', 'portfolio', 'radar', 'regime', 'triggers', 'rotation', 'upcoming', 'news', 'alerts', 'status'];
 const QUADRANTS = ['Leading', 'Weakening', 'Lagging', 'Improving'];
 const TIMING = { 'before-open': 'before the open', 'during-session': 'during the session', 'after-close': 'after the close' };
 const STATE_MARK = { normal: '🟢', elevated: '🟡', stressed: '🔴' };
@@ -76,6 +83,8 @@ export function helpLines(loaded) {
     '',
     '/check D05 · one asset in plain English: what is happening, how healthy it is, what it risks, what is coming up',
     '/details D05 · the same asset as exact figures: scores, relative strength, beta, volatility, VaR, trading costs, all three stops',
+    '/compare AMD MU · two or three assets side by side, in plain words',
+    '/portfolio D05 40 BRK-B 30 BTC 30 · a mix of holdings: health tiers, dividend traps, the stop sum and beta',
     '/radar · how healthy the whole watchlist is, and any dividend traps',
     '/regime · what the market mood is, and the next FOMC decision and CPI release',
     '/triggers · what fired in the latest snapshot',
@@ -83,6 +92,7 @@ export function helpLines(loaded) {
     '/upcoming · the next 30 days: macro events, closures, earnings, ex-dividends',
     '/news AMD · the latest stories about one asset, with links; /news alone for the whole watchlist',
     '/alerts · the major-news and market-shock alerts of the last 7 days',
+    '/status · how fresh the data is, and whether the scheduled jobs ran',
     '',
     'New to this? Start with /check, and reach for /details only when you want the raw numbers.',
     'Plain-English questions work too ("how is DBS trending?"). They are answered only from the snapshot; reply to an answer to ask a follow-up.',
@@ -573,8 +583,9 @@ export function plainUpcomingLines(context) {
  * The reply to a command, as message lines.
  * @param {{ name:string, args:string }} command
  * @param {{ ok:boolean, context?:object, problem?:string, stale?:boolean, ageHours?:number }} loaded
- * @param {{ feed?:{ ok:boolean, doc?:object, problem?:string }, now?:Date }} [extras] for /news and
- *   /alerts (V6.0): the file they read, loaded by index.js instead of the snapshot summary
+ * @param {{ feed?:{ ok:boolean, doc?:object, problem?:string }, now?:Date, status?:object, privateChat?:boolean }} [extras]
+ *   V6.0: for /news and /alerts the file they read, and for /status every source it reads, loaded
+ *   by index.js; privateChat lets /portfolio alone show the bot's private list
  */
 export function runCommand(command, loaded, env = {}, extras = {}) {
   if (command.name === 'start' || command.name === 'help') return helpLines(loaded);
@@ -584,11 +595,16 @@ export function runCommand(command, loaded, env = {}, extras = {}) {
     const now = extras.now ?? new Date();
     return command.name === 'news' ? newsLines(command.args, feed, now) : alertsLines(feed, now);
   }
+  if (command.name === 'status') {
+    return extras.status ? statusLines(extras.status, env, extras.now ?? new Date()) : ['The status sources were not loaded. Try /status again.'];
+  }
   if (!loaded.ok) return unavailable(loaded);
   const { context } = loaded;
   const body = {
     check: () => cardLines(command.args, context, env, { name: 'check', card: plainCard }),
     details: () => cardLines(command.args, context, env, { name: 'details', card: detailsCard }),
+    compare: () => compareLines(command.args, context, env, footer),
+    portfolio: () => portfolioLines(command.args, context, env, footer, { privateChat: Boolean(extras.privateChat) }),
     radar: () => [...plainRadarLines(context), footer(context)],
     regime: () => plainRegimeLines(context),
     triggers: () => triggerLines(context),
