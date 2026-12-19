@@ -115,6 +115,54 @@ export function radarLines(context) {
     'Points: trend, strength against the benchmark over 3 months, momentum, and a drawdown under 12%, on total return. "(held)": scored 0-1 but not yet on three sessions running.',
     'Tiers describe the last year; they are not a forecast or a recommendation to buy or sell. /check <ticker> shows an asset\'s stops.',
   );
+  const record = recordLines(context);
+  if (record.length) lines.push('', [bold('Track record')], ...record);
+  return lines;
+}
+
+/* ------------------------------------------------------------------ */
+/* The track record (V5.2)                                             */
+/* ------------------------------------------------------------------ */
+
+const HOLDS = { short: '1 month', medium: '6 months', long: '1 year' };
+
+/** True when the summary carries the V5.2 track record. */
+export function hasRecord(context) {
+  return Boolean(context && context.radarRecord && context.radarRecord.tiers && context.radarRecord.stops);
+}
+
+/** The track record with its figures, for the digest the model reads. */
+export function recordLines(context) {
+  if (!hasRecord(context)) return [];
+  const record = context.radarRecord;
+  const tiers = TIERS.map(([tier]) => {
+    const band = record.tiers[tier];
+    return band && band.days ? `${tier} ${pct(band.mean, 1, { signed: true })} (${pct(band.excess, 1, { signed: true })} vs the asset's average day, ${band.days} days)` : `${tier}: no days`;
+  }).join(', ');
+  const stops = Object.entries(record.stops).map(([name, stop]) => (stop && stop.entries
+    ? `${name} (about ${pct(stop.stopMean, 1)} below) hit ${pct(stop.hitShare, 0)} of the time within ${HOLDS[name]}, ${pct(stop.recoveredShare, 0)} of those back above the exit by the end`
+    : `${name}: no entries`)).join('; ');
+  return [
+    `Track record, ${longDate(record.from)} to ${longDate(record.to)}, ${record.assets} assets, total return over the next ${record.horizon} sessions: ${tiers}; all days ${pct(record.all, 1, { signed: true })}. Score rank IC ${fixed(record.meanIc, 2, { signed: true })} on average, positive for ${record.positiveIc} of ${record.icAssets}, reliable for ${record.reliable}: no tier predicted the next three months.`,
+    `Stops replayed at every past close (×1.00, on closes): ${stops}.`,
+  ];
+}
+
+/** The track record for a beginner (/radar). */
+export function plainRecordLines(context) {
+  if (!hasRecord(context)) return [];
+  const record = context.radarRecord;
+  const after = (tier) => (record.tiers[tier] && record.tiers[tier].days ? pct(record.tiers[tier].mean, 1, { signed: true }) : null);
+  const lines = ['', [bold('📜 What happened next, in the past')]];
+  const dead = after('Dead Money');
+  const healthy = after('Healthy');
+  if (dead && healthy) {
+    lines.push(`Since ${longDate(record.from)}, in the 3 months after a day in Weakest · Dead Money, assets here returned ${dead} on average, against ${healthy} after a Healthy day. So a tier has not told you what comes next: it describes the past year.`);
+  }
+  const medium = record.stops.medium;
+  if (medium && medium.entries) {
+    lines.push(`A 6-month stop like the one in /check was hit ${pct(medium.hitShare, 0)} of the time, and ${pct(medium.recoveredShare, 0)} of those prices were back above where they were sold by the end of the six months.`);
+  }
   return lines;
 }
 
@@ -163,6 +211,7 @@ export function plainRadarLines(context) {
   } else {
     lines.push('None. No high-yielding asset here has fallen far enough to worry about its payout.');
   }
+  lines.push(...plainRecordLines(context));
 
   lines.push(
     '',

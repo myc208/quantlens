@@ -17,6 +17,10 @@
  * can report a flip across the 200-day average or the 20/50-day EMA cross once it has held for
  * a second close.
  *
+ * V5.2: each tradable asset's Decision Radar tier over its last three sessions (tierHistory), so
+ * the briefing can report a move into Dead Money, or out of it once that has held for a second
+ * close. Indices carry an empty list: they are not in the radar.
+ *
  * V3.3: the trend regime (Uptrend, Extended, Pullback, Recovering, Downtrend) replaces
  * the BUY / HOLD / SELL verdict, and the Composite and Confidence are gone; the Technical
  * and Fundamental scores are reported separately.
@@ -38,6 +42,7 @@ import { holidaysFor } from '../src/engines/macroCalendarEngine.js';
 import { latestShock } from '../src/engines/riskEngine.js';
 import { analyzeFactors, benchmarkFor } from '../src/engines/factorEngine.js';
 import { recentTrendStates } from '../src/engines/backtestEngine.js';
+import { recentTiers, radarBenchmark } from '../src/engines/radarEngine.js';
 
 /** US / Global (US and London listings), SGX, or Crypto (24/7). */
 function bucketOf(asset) {
@@ -76,6 +81,8 @@ async function main() {
       quoteAsOf: asset.quote.asOf,
       trend: regime && regime.status === 'ok' ? regime.value : null,
       trendHistory: recentTrendStates(asset, 3),
+      tierHistory: asset.assetClass === 'index' ? [] : recentTiers(asset, radarBenchmark(asset, snapshot), 3)
+        .map(({ date, score, tier }) => ({ date, score, tier })),
       technical: valueOf(technical.metrics.technicalScore),
       fundamental: valueOf(fundamental.metrics.fundamentalScore),
       nextEarnings: next.status === 'ok'

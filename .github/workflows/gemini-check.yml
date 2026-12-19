@@ -1,0 +1,51 @@
+name: Gemini answer check
+
+# Once a week, asks the Telegram bot's Gemini model ten fixed questions about the committed
+# data/bot_context.json, through the Worker's own digest, rules and API call
+# (worker/scripts/golden.mjs), and fails when an answer gives a figure that is not in the
+# snapshot, reads as advice or a forecast, or misses what the question needs. The report is in
+# the run's summary.
+#
+# It needs the repository secret GEMINI_API_KEY (Settings → Secrets and variables → Actions),
+# the same kind of key the Worker uses; without it the check is skipped, not failed. A
+# repository variable GEMINI_MODEL picks the model, as the Worker's GEMINI_MODEL does. About ten
+# requests a week, well inside the free tier. The key is passed only through the environment
+# and is never printed.
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"   # Mondays 07:23 UTC, after the weekend's crypto-only refreshes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+    steps:
+      - name: No key, no check
+        if: env.GEMINI_API_KEY == ''
+        run: echo "::notice title=Gemini answer check skipped::Add the repository secret GEMINI_API_KEY to run it."
+
+      - name: Check out
+        if: env.GEMINI_API_KEY != ''
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        if: env.GEMINI_API_KEY != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Ask the golden questions
+        if: env.GEMINI_API_KEY != ''
+        run: node worker/scripts/golden.mjs data/bot_context.json

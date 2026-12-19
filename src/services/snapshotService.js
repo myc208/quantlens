@@ -57,7 +57,7 @@ export const STRESS_PILLARS = Object.freeze(['volatility', 'credit', 'rates']);
 export const STRESS_STATES = Object.freeze(['Calm', 'Cautious', 'Stressed']);
 const STRESS_STATUSES = ['fresh', 'partial', 'vix-only', 'unavailable'];
 const STRESS_RULE_KEYS = ['volRatio', 'creditLevel', 'creditWidening', 'ratesInverted', 'ratesSteepening', 'window'];
-export const MAX_BENCHMARK_ROWS = 400;
+export const MAX_BENCHMARK_ROWS = 1400;   // V5.2: five years of closes (400 before)
 
 const ASSET_CLASSES = ['equity', 'etf', 'index', 'crypto'];
 const MARKETS = ['US', 'SG', 'UK', 'CRYPTO'];

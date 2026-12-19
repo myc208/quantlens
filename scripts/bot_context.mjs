@@ -19,6 +19,10 @@
  * horizons as fractions and tick-rounded prices at the last close, and ex-dividend and
  * earnings-gap warnings. Indices carry { "na": reason } instead.
  *
+ * V5.2 adds the Decision Radar's track record (`radarRecord`), pooled over the watchlist: what
+ * followed each tier over the next 63 sessions, against each asset's average day, the score's rank
+ * IC, and how often each horizon's stop was hit in the past and how often the price came back.
+ *
  * fetch_fundamentals.py --bot-context adds the triggers (the same rules as the Telegram
  * briefing) and the next 30 days of events, checks the size, and writes the file.
  *
@@ -38,7 +42,8 @@ import { analyzeEvents } from '../src/engines/eventEngine.js';
 import { holidaysFor } from '../src/engines/macroCalendarEngine.js';
 import { analyzeRotation } from '../src/engines/rotationEngine.js';
 import { analyzeStress } from '../src/engines/stressEngine.js';
-import { analyzeRadar, radarBenchmark, RADAR_CONFIG, RADAR_HORIZONS } from '../src/engines/radarEngine.js';
+import { analyzeRadar, radarBenchmark, RADAR_CONFIG, RADAR_HORIZONS, RADAR_TIERS } from '../src/engines/radarEngine.js';
+import { radarRecordWatchlist } from '../src/engines/radarRecordEngine.js';
 
 /** Rounded for size: about seven significant figures is far beyond what the inputs support. */
 function round(value, digits = 6) {
@@ -97,6 +102,29 @@ export function radarCell(radar) {
   };
 }
 
+/** The radar's track record, pooled over the watchlist (V5.2): rates and averages, never the days. */
+export function recordCell(summary) {
+  if (!summary || !summary.assets || !summary.span) return { na: 'Too little history to replay the Decision Radar.' };
+  const tiers = {};
+  for (const tier of RADAR_TIERS) {
+    const band = summary.tiers[tier];
+    tiers[tier] = { days: band.count, mean: round(band.mean), excess: round(band.excess), upShare: round(band.upShare) };
+  }
+  const stops = {};
+  for (const horizon of RADAR_HORIZONS) {
+    const result = summary.stops[horizon];
+    stops[horizon] = {
+      hold: summary.holds[horizon], entries: result.entries, stopMean: round(result.stopMean), hitShare: round(result.hitShare),
+      recoveredShare: round(result.recoveredShare), armedShare: round(result.armedShare), exitMean: round(result.exitMean),
+    };
+  }
+  return {
+    from: summary.span.from, to: summary.span.to, assets: summary.assets, horizon: summary.horizon, all: round(summary.all.mean),
+    tiers, meanIc: round(summary.meanIc, 3), positiveIc: summary.positiveIc, icAssets: summary.icAssets, reliable: summary.meaningful,
+    multiplier: 1, stops,
+  };
+}
+
 export function buildEngineContext(raw) {
   const now = new Date(raw.generatedAt);
   const snapshot = normaliseSnapshot(raw, now);
@@ -138,12 +166,15 @@ export function buildEngineContext(raw) {
     };
   });
 
+  const record = radarRecordWatchlist({ assets: snapshot.assets, benchmarks: snapshot.benchmarks });
+
   const block = raw.macro && raw.macro.regime ? raw.macro.regime : null;
   const regime = block ? Object.fromEntries(Object.entries(block).filter(([key]) => !['history', 'historyFields'].includes(key))) : null;
   return {
     asOf: raw.generatedAt,
     regime,
     stress: stressCell(stress),
+    radarRecord: recordCell(record.summary),
     rotation: {
       benchmark: 'the S&P 500 in USD (SGD prices converted at each day\'s USD/SGD rate)',
       asOf: rotation.asOf,

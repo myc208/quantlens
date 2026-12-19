@@ -50,6 +50,7 @@ import { analyzeForecast } from './engines/forecastEngine.js';
 import { seedFromString } from './engines/monteCarloEngine.js';
 import { PORTFOLIO_CONFIG } from './engines/portfolioEngine.js';
 import { analyzeCrashReplays, REPLAY_PREFIX } from './engines/crashReplayEngine.js';
+import { analyzePortfolioRadar } from './engines/portfolioRadarEngine.js';
 import { analyzeRotation } from './engines/rotationEngine.js';
 import { analyzeStress } from './engines/stressEngine.js';
 import { analyzeRadar, radarBenchmark } from './engines/radarEngine.js';
@@ -104,7 +105,7 @@ const TONE_WORDS = { healthy: 'healthy', neutral: 'neutral', caution: 'caution',
 const MULTIPLE_IDS = new Set(['evEbitda', 'trailingPE', 'forwardPE', 'priceToBook', 'debtToEquity']);
 const FINE_PERCENT_IDS = new Set(['spreadEstimate', 'rangeSpread', 'volumeShare']);
 // Changes read better with an explicit sign: "+4.2%" cannot be mistaken for a level.
-const SIGNED_IDS = new Set(['periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord']);
+const SIGNED_IDS = new Set(['periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord', 'radarRecord']);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
@@ -608,6 +609,24 @@ function crashReplays() {
   return replayMemo.value;
 }
 
+// The allocation on the Decision Radar (V5.2): weighted sums of each holding's live radar
+// metrics, so it is cheap; cached on the weights and on the radar analyses it reads.
+let portfolioRadarMemo = { key: null, radars: null, value: null };
+
+function portfolioRadar() {
+  const state = store.getState();
+  if (!state.snapshot) return null;
+  const weights = selectPortfolioWeights(state).filter((entry) => state.snapshot.byTicker[entry.ticker]);
+  const radars = Object.fromEntries(weights.map((entry) => {
+    const analysis = analyses.get(entry.ticker);
+    return [entry.ticker, analysis ? analysis.radar : null];
+  }));
+  const key = weights.map((entry) => `${entry.ticker}:${entry.weight}`).join(',');
+  const same = portfolioRadarMemo.key === key && weights.every((entry) => portfolioRadarMemo.radars[entry.ticker] === radars[entry.ticker]);
+  if (!same) portfolioRadarMemo = { key, radars, value: analyzePortfolioRadar({ weights, radars }) };
+  return portfolioRadarMemo.value;
+}
+
 // Rotation (V3.3): every tradable's 1- and 3-month relative strength, one analysis per
 // snapshot and benchmark choice. It does not depend on the time range.
 let rotationMemo = { key: null, value: null };
@@ -671,11 +690,32 @@ function submitBacktest(snapshot) {
   jobs.submit('backtest', jobKey('backtest', snapshot.generatedAt, assets.length), 'backtest', { assets, regime });
 }
 
+// V5.2: the Decision Radar replayed over the stored years (about a second for the watchlist), in the
+// worker as well. Today's tiers go with it, so each asset's record is told about its current tier.
+function submitRadarRecord(snapshot) {
+  const assets = snapshot.assets.map((asset) => ({
+    ticker: asset.ticker,
+    assetClass: asset.assetClass,
+    market: asset.market,
+    series: { dates: asset.series.dates, close: asset.series.close },
+    longSeries: asset.longSeries,
+    dividends: asset.dividends,
+  }));
+  jobs.submit('radarRecord', jobKey('radarRecord', snapshot.generatedAt, assets.length), 'radarRecord',
+    { assets, benchmarks: snapshot.benchmarks ?? {}, currentTiers: tiers() });
+}
+
 store.subscribe((next, previous) => {
   if (next.status === 'ready' && next.snapshot && (next.snapshot !== previous.snapshot || next.status !== previous.status)) {
     submitBacktest(next.snapshot);
+    submitRadarRecord(next.snapshot);
   }
 });
+
+/** The radar track record slot (V5.2): the result covers the whole watchlist. */
+function radarRecord() {
+  return store.getState().compute.radarRecord;
+}
 
 /** The backtest slot: the result covers the whole watchlist. */
 function backtest() {
@@ -719,10 +759,12 @@ function traceIndex(ticker) {
   const price = analysis ? priceMetric(ticker) : null;
   const held = !ticker && state.compute.portfolio.result ? state.compute.portfolio.result.analysis : null;
   const replays = !ticker && state.view === 'portfolio' ? crashReplays() : null;
+  const heldRadar = !ticker && state.view === 'portfolio' ? portfolioRadar() : null;
   const rotated = state.view === 'rotation' ? rotation() : null;
   const rotationPart = rotated ? (ticker ? (rotated.byTicker[ticker] ? rotated.byTicker[ticker].metrics : null) : rotated.metrics) : null;
   const record = ticker && state.compute.backtest.result ? state.compute.backtest.result.byTicker[ticker] ?? null : null;
-  const parts = [analysis, view, sizing, tail, run, price, current.correlation, current.heat, held, record, regimeAnalysis, macroAnalysis, replays, rotationPart, stressAnalysis];
+  const radarReplay = ticker && state.compute.radarRecord.result ? state.compute.radarRecord.result.byTicker[ticker] ?? null : null;
+  const parts = [analysis, view, sizing, tail, run, price, current.correlation, current.heat, held, record, regimeAnalysis, macroAnalysis, replays, rotationPart, stressAnalysis, radarReplay, heldRadar];
   const cacheKey = ticker ?? '';
   const cached = indexCache.get(cacheKey);
   if (cached && cached.parts.every((part, position) => part === parts[position])) return cached.index;
@@ -732,6 +774,7 @@ function traceIndex(ticker) {
     view ? view.risk.metrics : null,
     view ? view.factors.metrics : null,
     record ? record.metrics : null,
+    radarReplay ? radarReplay.metrics : null,
     sizing ? sizing.metrics : null,
     tail,
     run ? run.metrics : null,
@@ -740,6 +783,7 @@ function traceIndex(ticker) {
     current.heat,
     held ? held.metrics : null,
     replays ? replays.metrics : null,
+    heldRadar ? heldRadar.metrics : null,
     rotationPart,
     regimeAnalysis.metrics,
     macroAnalysis.metrics,
@@ -773,8 +817,10 @@ const app = {
   simulation,
   portfolio,
   crashReplays,
+  portfolioRadar,
   rotation,
   backtest,
+  radarRecord,
   regime: () => regimeAnalysis,
   describeRegime: () => describeRegime(regimeAnalysis),
   macro: () => macroAnalysis,

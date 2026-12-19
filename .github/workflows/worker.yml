@@ -4,6 +4,8 @@ name: Worker tests
 # Its tests need only Node: Telegram, GitHub Pages and Gemini are all faked, and no secret
 # is used. They run against a frozen copy of bot_context.json and against the committed
 # data/bot_context.json, so a change to the export that would break a reply shows up here.
+# The weekly Gemini answer check (gemini-check.yml, worker/scripts/golden.mjs) is tested here too,
+# against a fake Gemini; only that workflow talks to the real API.
 
 on:
   push:
@@ -12,11 +14,13 @@ on:
       - "worker/**"
       - "data/bot_context.json"
       - ".github/workflows/worker.yml"
+      - ".github/workflows/gemini-check.yml"
   pull_request:
     paths:
       - "worker/**"
       - "data/bot_context.json"
       - ".github/workflows/worker.yml"
+      - ".github/workflows/gemini-check.yml"
   workflow_dispatch:
 
 permissions:

@@ -22,6 +22,10 @@
  * V3.3 adds crash replays: the same weights bought at four S&P 500 highs and held to the
  * lows that followed, in the display currency, against the S&P 500 replayed the same way.
  * They come from app.crashReplays() (computed on the main thread and cached), not the worker.
+ *
+ * V5.2 adds the allocation on the Decision Radar: its weight in each health tier and in possible
+ * dividend traps, and how far it would be from today's closes if every medium stop were hit at
+ * once, from app.portfolioRadar(). Like the rest of the tab it reads the weights in the URL.
  */
 
 import { MAX_PORTFOLIO_ASSETS, hasCustomPortfolio } from '../core/store.js';
@@ -454,6 +458,64 @@ export function mountPortfolioSandbox(root, app) {
   }
 
   /* ------------------------------------------------------------------ */
+  /* Results: the allocation on the Decision Radar (V5.2)                 */
+  /* ------------------------------------------------------------------ */
+
+  const TIER_KEYS = { Healthy: 'healthy', Neutral: 'neutral', 'Dead Money': 'dead-money', 'No radar': 'none' };
+  const TIER_TONE = { Healthy: 'healthy', Neutral: 'neutral', 'Dead Money': 'caution' };
+
+  function radarBlock(state) {
+    const radar = app.portfolioRadar();
+    if (!radar || !radar.ok) return '';
+    const { portfolioDeadMoney: dead, portfolioTrapShare: traps, portfolioStopLoss: stops } = radar.metrics;
+    const shown = radar.tiers.filter((entry) => entry.weight > 0);
+    const mixWords = shown.map((entry) => `${entry.tier} ${pct(entry.weight, 0)}`).join(', ');
+    const bar = shown.map((entry) => `<span class="radar-mix__seg radar-mix__seg--${TIER_KEYS[entry.tier]}" style="flex-basis:${(entry.weight * 100).toFixed(2)}%" title="${esc(`${entry.tier}: ${pct(entry.weight, 1)} · ${entry.tickers.join(', ')}`)}"></span>`).join('');
+    const stopNote = stops.status === 'ok'
+      ? `${stops.meta.leftOut.length ? `${listNames(stops.meta.leftOut)} counted as unchanged · ` : ''}${isNum(stops.meta.multiplier) ? `stops at ×${h.formatNumber(stops.meta.multiplier, 2)} for the market backdrop` : 'all at once, on closes'}`
+      : '';
+    const trapNote = traps.status === 'ok' ? (traps.meta.tickers.length ? listNames(traps.meta.tickers) : `${traps.meta.checked.length} holding${traps.meta.checked.length === 1 ? '' : 's'} yield 3% or more`) : '';
+    const deadNote = dead.status === 'ok' ? (dead.meta.tiers.find((entry) => entry.tier === 'Dead Money').tickers.join(', ') || 'No holding in Dead Money') : '';
+    const rows = radar.holdings.map((holding) => `
+      <tr>
+        <th scope="row">${esc(holding.ticker)}</th>
+        <td>${esc(pct(holding.weight, 1))}</td>
+        <td>${holding.tier ? `<span class="badge badge--sm badge--${esc(TIER_TONE[holding.tier])}">${h.toneMark(TIER_TONE[holding.tier])}${esc(holding.tier)}${holding.held ? ' (held)' : ''}</span>${isNum(holding.score) ? `<span class="cell__sub"> ${esc(h.formatNumber(holding.score, 0))} of 4</span>` : ''}` : '<span class="cell__sub">No radar</span>'}</td>
+        <td>${holding.trap === 'Dividend trap' ? `<span class="badge badge--sm badge--risky">${h.toneMark('risky')}Div trap</span>` : `<span class="cell__sub">${esc(holding.trap === 'No trap' ? 'No trap' : holding.trap ? 'Yield < 3%' : '–')}</span>`}</td>
+        <td>${isNum(holding.stop) ? esc(h.formatPercent(holding.stop, 1)) : '<span class="cell__sub">–</span>'}</td>
+        <td>${isNum(holding.stop) ? esc(h.formatPercent(holding.weight * holding.stop, 2)) : '<span class="cell__sub">–</span>'}</td>
+      </tr>`).join('');
+    return `
+      <section class="card portfolio__panel" aria-labelledby="pf-radar-title">
+        <div class="sandbox__block-title">
+          <h2 class="panel-title" id="pf-radar-title">This mix on the Decision Radar</h2>
+          <span class="field__hint">The weights you set, against each holding's health tier, dividend-trap check and medium-horizon stop today. Unlike the statistics above, it ignores the time range.</span>
+        </div>
+        <div class="radar-mix" role="img" aria-label="${esc(`Weight by health tier: ${mixWords}`)}">${bar}</div>
+        <div class="legend">
+          ${shown.map((entry) => `<span class="legend__item"><span class="legend__key radar-mix__seg--${TIER_KEYS[entry.tier]}"></span>${esc(entry.tier)} ${esc(pct(entry.weight, 0))}</span>`).join('')}
+        </div>
+        <div class="stat-grid">
+          ${tile(dead, deadNote)}
+          ${tile(traps, trapNote)}
+          ${tile(stops, stopNote)}
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <caption class="sr-only">Each holding's weight, Decision Radar tier and score, dividend-trap check, medium-horizon stop, and what the stop would take from the mix</caption>
+            <thead><tr><th scope="col">Asset</th><th scope="col">Weight</th><th scope="col">Tier</th><th scope="col">Div trap</th><th scope="col">Stop 3-6 mo</th><th scope="col">At the stop</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        ${state.mode === 'guided' ? `
+          <div class="guide-note guided-only">
+            <span class="guide-note__badge">Guided</span>
+            <span>${esc(app.explain('portfolioStopLoss').what)} The tiers describe the past year, not the next three months: the radar's track record in the Leaderboard shows they did not predict what followed.</span>
+          </div>` : ''}
+      </section>`;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Results: sample of alternative mixes                                */
   /* ------------------------------------------------------------------ */
 
@@ -739,7 +801,8 @@ export function mountPortfolioSandbox(root, app) {
           <div><p class="banner__title">Not enough to measure this portfolio</p><p>${esc(analysis.reason)}</p></div>
         </div>
         ${tiles(analysis, state)}
-        ${crashBlock(state)}`;
+        ${crashBlock(state)}
+        ${radarBlock(state)}`;
       return;
     }
 
@@ -766,6 +829,7 @@ export function mountPortfolioSandbox(root, app) {
           <span>${esc(app.explain('sharpeRatio').what)} ${esc(app.explain('portfolioVolatility').why)} These figures describe the past window only. Select any tile to see its arithmetic.</span>
         </div>` : ''}
       ${crashBlock(state)}
+      ${radarBlock(state)}
       ${riskBlock(analysis, state)}
       ${frontierBlock(analysis, frontier, state)}`;
 

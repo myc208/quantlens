@@ -198,9 +198,11 @@
     import * as rotations from '../src/engines/rotationEngine.js';
     import * as stress from '../src/engines/stressEngine.js';
     import * as radar from '../src/engines/radarEngine.js';
+    import * as radarRecord from '../src/engines/radarRecordEngine.js';
+    import * as portfolioRadar from '../src/engines/portfolioRadarEngine.js';
     import { plotPoints } from '../src/ui/rotationView.js';
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
-    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK } from '../src/ui/leaderboardView.js';
+    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
     import { roundAllocation } from '../src/ui/portfolioSandbox.js';
 
     /* ================================================================== */
@@ -2949,16 +2951,66 @@
         expect(rows.map((row) => row.ticker)).toEqual(['CCC', 'AAA', 'DDD', 'BBB']);
       });
       test('every column names a real metric, a tier and a first sort direction', () => {
-        const columnIds = BOARD_COLUMNS.map((column) => column.id);
-        expect(new Set(columnIds).size).toBe(columnIds.length);
-        expect(columnIds).toContain(DEFAULT_SORT.key);
-        for (const column of BOARD_COLUMNS) {
-          expect(['a', 'b', 'c']).toContain(column.tier);
-          expect(['ascending', 'descending']).toContain(column.first);
-          if (column.metric && !glossary.hasExplainer(column.metric)) fail(`column "${column.id}" has no explainer`);
+        for (const [name, { columns, sort }] of Object.entries(COLUMN_SETS)) {
+          const columnIds = columns.map((column) => column.id);
+          expect(new Set(columnIds).size).toBe(columnIds.length);
+          expect(columnIds).toContain(sort.key);
+          expect(columnIds[0]).toBe('ticker');
+          for (const column of columns) {
+            expect(['a', 'b', 'c']).toContain(column.tier);
+            expect(['ascending', 'descending']).toContain(column.first);
+            if (column.then) expect(columnIds.includes(column.then)).toBeTrue();
+            if (column.metric && !glossary.hasExplainer(column.metric)) fail(`${name} column "${column.id}" has no explainer`);
+          }
         }
         // Lower volatility is better, so its first click sorts ascending.
         expect(BOARD_COLUMNS.find((column) => column.id === 'periodVolatility').first).toBe('ascending');
+      });
+    });
+
+    suite('leaderboardView: the Decision Radar columns (V5.2)', () => {
+      test('the radar set covers every radar metric, and ranks by tier, Healthy first, then by score', () => {
+        expect(COLUMN_SETS.overview.columns).toBe(BOARD_COLUMNS);
+        expect(COLUMN_SETS.radar.columns).toBe(RADAR_COLUMNS);
+        const metrics = RADAR_COLUMNS.map((column) => column.metric).filter(Boolean);
+        for (const id of radar.RADAR_METRIC_IDS) expect(metrics).toContain(id);
+        expect(RADAR_SORT).toEqual({ key: 'healthTier', direction: 'descending' });
+        expect(RADAR_COLUMNS.find((column) => column.id === 'healthTier').then).toBe('healthScore');
+        expect(Object.keys(TIER_RANK).sort((a, b) => TIER_RANK[b] - TIER_RANK[a])).toEqual([...radar.RADAR_TIERS]);
+        const rows = [
+          { ticker: 'NNN', values: { healthTier: TIER_RANK.Neutral, healthScore: 2 } },
+          { ticker: 'IDX', values: { healthTier: null, healthScore: null } },             // an index: no radar
+          { ticker: 'HH3', values: { healthTier: TIER_RANK.Healthy, healthScore: 3 } },
+          { ticker: 'DM0', values: { healthTier: TIER_RANK['Dead Money'], healthScore: 0 } },
+          { ticker: 'HH4', values: { healthTier: TIER_RANK.Healthy, healthScore: 4 } },
+          { ticker: 'NN1', values: { healthTier: TIER_RANK.Neutral, healthScore: 1 } },   // held Neutral after a failing score
+        ];
+        expect(sortRows(rows, 'healthTier', 'descending', 'healthScore').map((row) => row.ticker)).toEqual(['HH4', 'HH3', 'NNN', 'NN1', 'DM0', 'IDX']);
+      });
+      test('traps sort first, a checked "No trap" before a yield too low to check, and the tightest stop first', () => {
+        expect(TRAP_RANK['Dividend trap']).toBeGreaterThan(TRAP_RANK['No trap']);
+        expect(TRAP_RANK['No trap']).toBeGreaterThan(TRAP_RANK['Not applicable']);
+        for (const id of ['stopShort', 'stopMedium', 'stopLong']) expect(RADAR_COLUMNS.find((column) => column.id === id).first).toBe('descending');
+        const stops = [{ ticker: 'WIDE', values: { stopMedium: -0.25 } }, { ticker: 'TIGHT', values: { stopMedium: -0.07 } }, { ticker: 'IDX', values: { stopMedium: null } }];
+        expect(sortRows(stops, 'stopMedium', 'descending').map((row) => row.ticker)).toEqual(['TIGHT', 'WIDE', 'IDX']);
+      });
+      test('real snapshot: the radar filter now narrows the Leaderboard and Rotation as it does the screener', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const tiers = {};
+        for (const asset of snapshot.assets) {
+          const metric = radar.analyzeRadar(asset, { benchmark: radar.radarBenchmark(asset, snapshot), stress: CALM }).metrics.healthTier;
+          tiers[asset.ticker] = metric.status === 'ok' ? metric.value : null;
+        }
+        const filters = { ...storeModule.DEFAULT_FILTERS, radar: 'dead-money' };
+        const shown = storeModule.filterAssets(snapshot.assets, filters, {}, tiers);
+        expect(shown.length).toBeGreaterThan(0);
+        for (const asset of shown) expect(tiers[asset.ticker]).toBe('Dead Money');
+        expect(storeModule.filterAssets(snapshot.assets, filters, {}, {}).length).toBe(0);   // without the tiers nothing matches
+        for (const file of ['../src/ui/leaderboardView.js', '../src/ui/rotationView.js', '../src/ui/screenerPanel.js']) {
+          const source = await (await fetch(file, { cache: 'no-store' })).text();
+          for (const call of source.match(/filterAssets\(.*/g)) expect(call.includes("app.tiers()")).toBeTrue();
+        }
       });
     });
 
@@ -4917,6 +4969,161 @@
     const flatBenchmark = (count = 400, price = 100) => ({ ticker: 'BENCH', name: 'BENCH', series: { dates: isoDates(count, RADAR_START), close: flatPrices(count, price) }, totalReturn: true, fallback: false });
     const CALM = { state: 'Calm', multiplier: 1, asOf: '2026-11-20' };
 
+    /* ================================================================== */
+    /* V5.2: the Decision Radar's track record                             */
+    /* ================================================================== */
+
+    suite('radar track record: what followed each tier, and how the stops fared', () => {
+      const medium = (distance) => ({ initPct: -distance, breakevenPct: 1.25 * distance, trailPct: -1.15 * distance, distance });
+      test('a stop is hit at stage one when a close reaches it, and the recovery is measured at the end of the hold', () => {
+        const closes = [100, 98, 92, 95, 105];                       // 8% stop at 92
+        const result = radarRecord.replayStop(closes, 0, 4, medium(0.08));
+        expect([result.stage, result.exit, result.armed, result.recovered]).toEqual([1, 2, false, true]);
+        expect(result.exitReturn).toBeCloseTo(-0.08, 1e-12);
+        expect(radarRecord.replayStop([100, 98, 92, 90, 85], 0, 4, medium(0.08)).recovered).toBeFalse();
+      });
+      test('the breakeven trigger raises the stop to the entry, then it trails the highest close', () => {
+        const armedThenEntry = radarRecord.replayStop([100, 111, 104, 99.5, 120], 0, 4, medium(0.08));   // trigger at 110
+        expect([armedThenEntry.stage, armedThenEntry.exit, armedThenEntry.armed]).toEqual([2, 3, true]);
+        const trailed = radarRecord.replayStop([100, 111, 130, 125, 118], 0, 4, medium(0.08));           // trail 9.2% below 130 = 118.04
+        expect([trailed.stage, trailed.exit]).toEqual([2, 4]);
+        const open = radarRecord.replayStop([100, 101, 99, 102, 103], 0, 4, medium(0.08));
+        expect([open.stage, open.armed, open.recovered]).toEqual([0, false, null]);
+        expect(open.endReturn).toBeCloseTo(0.03, 1e-12);
+      });
+      test('a steady slide is Dead Money on every replayed day, and its stops are hit', () => {
+        const slide = radarAsset({ closes: linePrices(700, 300, 150) });
+        const record = radarRecord.radarRecordAsset(slide, flatBenchmark(700));
+        expect(record.days).toBeGreaterThan(300);
+        expect(record.byTier['Dead Money'].count).toBe(record.days);
+        expect(record.byTier.Healthy.count).toBe(0);
+        expect(record.byTier['Dead Money'].mean < 0).toBeTrue();
+        expect(record.stops.short.entries).toBeGreaterThan(0);
+        const metrics = radarRecord.radarRecordMetrics(slide, record, 'Dead Money');
+        for (const metric of Object.values(metrics)) expect(tracer.validateTrace(metric)).toEqual([]);
+        expect(metrics.radarRecord.status).toBe('ok');
+        expect(metrics.radarRecord.trace.interpretation.caveat).toMatch(/not a forecast/);
+        expect(radarRecord.radarRecordMetrics(slide, record, 'Healthy').radarRecord.naReason).toMatch(/Only 0 of the \d+ replayed days were Healthy/);
+      });
+      test('a short history reports nothing, with the reason', () => {
+        const young = radarAsset({ closes: linePrices(260, 100, 120) });
+        const record = radarRecord.radarRecordAsset(young, flatBenchmark(260));
+        const metrics = radarRecord.radarRecordMetrics(young, record, 'Healthy');
+        expect(metrics.radarRecord.status).toBe('na');
+        expect(metrics.radarRecord.naReason).toMatch(/at least 120 are needed/);
+        expect(metrics.stopRecord.status).toBe('na');
+      });
+      test('real snapshot, through the worker: every replay ends on today\'s live tier, and nothing in it is advice', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const result = mathWorker.handleRequest('radarRecord', { assets: snapshot.assets, benchmarks: snapshot.benchmarks });
+        let replayed = 0;
+        for (const asset of snapshot.assets) {
+          const record = result.byTicker[asset.ticker];
+          if (asset.assetClass === 'index') {
+            expect(record === undefined).toBeTrue();
+            continue;
+          }
+          const benchmark = radar.radarBenchmark(asset, snapshot);
+          const live = radar.analyzeRadar(asset, { benchmark, stress: CALM }).metrics.healthTier;
+          if (live.status === 'ok' && record.lastTier !== null) {
+            expect(record.lastTier).toBe(live.value);
+            replayed += 1;
+          }
+          for (const metric of Object.values(record.metrics)) {
+            expect(tracer.validateTrace(metric)).toEqual([]);
+            expect(JSON.stringify(metric).match(/\b(BUY|SELL)\b/)).toBeNull();
+          }
+        }
+        expect(replayed).toBeGreaterThan(15);
+        const { summary } = result;
+        expect(summary.assets).toBeGreaterThan(15);
+        for (const name of radar.RADAR_HORIZONS) {
+          expect(summary.stops[name].hitShare >= 0 && summary.stops[name].hitShare <= 1).toBeTrue();
+          expect(summary.stops[name].entries).toBeGreaterThan(1000);
+        }
+        expect(Object.keys(summary.tiers)).toEqual(['Healthy', 'Neutral', 'Dead Money']);
+        expect(storeModule.COMPUTE_JOBS).toContain('radarRecord');
+        expect(mathWorker.JOB_TYPES).toContain('radarRecord');
+      });
+      test('the bot context carries the same pooled record', async () => {
+        const raw = await rawSnapshot();
+        const context = await (await fetch('../data/bot_context.json', { cache: 'no-store' })).json();
+        if (!context.radarRecord || context.asOf !== raw.generatedAt) return;   // written before V5.2
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const { summary } = radarRecord.radarRecordWatchlist({ assets: snapshot.assets, benchmarks: snapshot.benchmarks });
+        expect(context.radarRecord.assets).toBe(summary.assets);
+        expect(context.radarRecord.tiers['Dead Money'].days).toBe(summary.tiers['Dead Money'].count);
+        expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(4)), 1e-6);
+      });
+    });
+
+    suite('portfolio radar: the allocation on the Decision Radar (V5.2)', () => {
+      // Hand-built radar metrics: only the fields the portfolio engine reads.
+      const okMetric = (id, value, meta = {}) => ({ id, status: 'ok', value, meta });
+      const na = (id) => ({ id, status: 'na', value: null, meta: {} });
+      const radarOf = (tier, score, trap, stop, held = false) => ({ metrics: {
+        healthTier: okMetric('healthTier', tier, { held }), healthScore: okMetric('healthScore', score),
+        dividendTrap: okMetric('dividendTrap', trap), stopMedium: okMetric('stopMedium', stop, { multiplier: 1.15 }),
+      } });
+      const RADARS = {
+        HLT: radarOf('Healthy', 4, 'Not applicable', -0.08),
+        NTL: radarOf('Neutral', 1, 'Dividend trap', -0.12, true),
+        DMY: radarOf('Dead Money', 0, 'No trap', -0.25),
+        IDX: { metrics: { healthTier: na('healthTier'), healthScore: na('healthScore'), dividendTrap: na('dividendTrap'), stopMedium: na('stopMedium') } },
+      };
+
+      test('weights are normalised, and every tier, traps and the stop sum add up by hand', () => {
+        const result = portfolioRadar.analyzePortfolioRadar({ weights: [
+          { ticker: 'HLT', weight: 40 }, { ticker: 'NTL', weight: 30 }, { ticker: 'DMY', weight: 20 }, { ticker: 'IDX', weight: 10 },
+        ], radars: RADARS });
+        expect(result.ok).toBeTrue();
+        expect(result.tiers.map((entry) => entry.tier)).toEqual([...radar.RADAR_TIERS, portfolioRadar.NO_RADAR]);
+        const weightOf = (tier) => result.tiers.find((entry) => entry.tier === tier).weight;
+        expect(weightOf('Healthy')).toBeCloseTo(0.4, 1e-12);
+        expect(weightOf('Neutral')).toBeCloseTo(0.3, 1e-12);
+        expect(weightOf('No radar')).toBeCloseTo(0.1, 1e-12);
+        const { portfolioDeadMoney: dead, portfolioTrapShare: traps, portfolioStopLoss: stops } = result.metrics;
+        expect(dead.value).toBeCloseTo(0.2, 1e-12);
+        expect(traps.value).toBeCloseTo(0.3, 1e-12);
+        expect(traps.meta.tickers).toEqual(['NTL']);
+        expect(traps.meta.checked).toEqual(['NTL', 'DMY']);                                  // a yield under 3% is not checked
+        expect(stops.value).toBeCloseTo(0.4 * -0.08 + 0.3 * -0.12 + 0.2 * -0.25, 1e-12);       // the index counts as unchanged
+        expect(stops.meta.leftOut).toEqual(['IDX']);
+        expect(stops.meta.coveredWeight).toBeCloseTo(0.9, 1e-12);
+        expect(stops.meta.multiplier).toBe(1.15);
+        expect(stops.trace.interpretation.summary).toMatch(/IDX 10% counted as unchanged/);
+        for (const metric of Object.values(result.metrics)) {
+          expect(tracer.validateTrace(metric)).toEqual([]);
+          expect(glossary.hasExplainer(metric.id)).toBeTrue();
+          expect(JSON.stringify(metric).match(/\b(BUY|SELL|cut|trim)\b/i)).toBeNull();
+        }
+        expect(Object.keys(result.metrics)).toEqual([...portfolioRadar.PORTFOLIO_RADAR_IDS]);
+      });
+      test('an empty allocation, or one of indices only, says why there is nothing to add up', () => {
+        const empty = portfolioRadar.analyzePortfolioRadar({ weights: [{ ticker: 'HLT', weight: 0 }], radars: RADARS });
+        expect(empty.ok).toBeFalse();
+        for (const metric of Object.values(empty.metrics)) expect(metric.naReason).toMatch(/weight above zero/);
+        const indices = portfolioRadar.analyzePortfolioRadar({ weights: [{ ticker: 'IDX', weight: 1 }], radars: RADARS });
+        expect(indices.metrics.portfolioDeadMoney.value).toBe(0);
+        expect(indices.metrics.portfolioStopLoss.status).toBe('na');
+        expect(indices.metrics.portfolioStopLoss.naReason).toMatch(/indices have none/);
+      });
+      test('real snapshot: the stop sum is each holding\'s live medium stop at its weight', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const tickers = snapshot.assets.filter((asset) => asset.assetClass !== 'index').slice(0, 4).map((asset) => asset.ticker);
+        const radars = Object.fromEntries(tickers.map((ticker) => {
+          const asset = snapshot.byTicker[ticker];
+          return [ticker, radar.analyzeRadar(asset, { benchmark: radar.radarBenchmark(asset, snapshot), stress: CALM })];
+        }));
+        const result = portfolioRadar.analyzePortfolioRadar({ weights: tickers.map((ticker) => ({ ticker, weight: 25 })), radars });
+        const expected = tickers.reduce((total, ticker) => total + 0.25 * radars[ticker].metrics.stopMedium.value, 0);
+        expect(result.metrics.portfolioStopLoss.value).toBeCloseTo(expected, 1e-12);
+        expect(result.tiers.reduce((total, entry) => total + entry.weight, 0)).toBeCloseTo(1, 1e-12);
+      });
+    });
+
     suite('decision radar: the health score, point by point', () => {
       test('a steady climb near its high earns all four points and is Healthy', () => {
         const asset = radarAsset({ closes: linePrices(400, 100, 140) });
@@ -4931,6 +5138,29 @@
         const result = radar.analyzeRadar(radarAsset({ closes: linePrices(400, 200, 120) }), { benchmark: flatBenchmark(), stress: CALM });
         expect(result.scores).toEqual([0, 0, 0]);
         expect([result.metrics.healthTier.value, result.metrics.healthTier.meta.held]).toEqual(['Dead Money', false]);
+      });
+      test('V5.2: recentTiers replays the last sessions, and its last entry is the live tier', async () => {
+        const slide = radarAsset({ closes: linePrices(400, 200, 120) });
+        const states = radar.recentTiers(slide, flatBenchmark(), 3);
+        expect(states.map((state) => state.tier)).toEqual(['Dead Money', 'Dead Money', 'Dead Money']);
+        expect(states.map((state) => state.date)).toEqual(slide.longSeries.dates.slice(-3));
+        expect(states[2].scores).toEqual([0, 0, 0]);
+        expect(radar.recentTiers({ ...slide, assetClass: 'index' }, flatBenchmark(), 3)).toEqual([]);
+        // a slide after a long climb: the first weak sessions are held at Neutral, the third is Dead Money
+        const turn = radarAsset({ closes: [...linePrices(380, 100, 160), ...linePrices(20, 158, 110)] });
+        const tiers = radar.recentTiers(turn, flatBenchmark(), 20).map((state) => state.tier);
+        const first = tiers.indexOf('Dead Money');
+        expect(first > 1).toBeTrue();
+        expect(tiers.slice(first - 2, first).every((tier) => tier !== 'Dead Money')).toBeTrue();
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        for (const asset of snapshot.assets) {
+          if (asset.assetClass === 'index') continue;
+          const benchmark = radar.radarBenchmark(asset, snapshot);
+          const live = radar.analyzeRadar(asset, { benchmark, stress: CALM }).metrics.healthTier;
+          const last = radar.recentTiers(asset, benchmark, 3).at(-1);
+          expect(last ? last.tier : null).toBe(live.status === 'ok' ? live.value : null);
+        }
       });
       test('trend: the close must be above the 50-day average and the 50-day above the 200-day, strictly', () => {
         const flat = radarAsset({ closes: flatPrices(400) });

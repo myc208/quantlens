@@ -7,8 +7,14 @@
  * sorted column always sink to the bottom, whichever direction is chosen, so
  * "N/A" never masquerades as the best or the worst.
  *
- * The table respects the screener filters, so "banks in Singapore, ranked by
- * fundamentals" is two clicks. The period columns (return, volatility,
+ * V5.2 adds a second column set, the Decision Radar: the health tier (Healthy first, then by
+ * score), the score, the dividend-trap check, the trailing yield and the stops of the three
+ * horizons, so the whole watchlist can be compared on them in one table rather than three
+ * assets at a time in Compare. The overview's columns already fill the table at every width, so
+ * the radar columns are a set of their own, chosen with the switch in the toolbar.
+ *
+ * The table respects the screener filters (the radar filter included), so "banks in Singapore,
+ * ranked by fundamentals" is two clicks. The period columns (return, volatility,
  * drawdown) follow the time range; the trend regime and the scores never do.
  *
  * Every value is a button that opens its derivation, exactly as in the
@@ -26,6 +32,10 @@ import { valueOf } from '../core/derivationTracer.js';
 // Sort order of the trend regimes, strongest trend first. Extended sits below Uptrend:
 // stretched, not stronger.
 export const TREND_RANK = Object.freeze({ Uptrend: 5, Extended: 4, Pullback: 3, Recovering: 2, Downtrend: 1 });
+// V5.2: the Decision Radar's tiers, healthiest first, and the dividend-trap check, traps first
+// (a yield under 3% is not checked, so it sorts after a checked "No trap").
+export const TIER_RANK = Object.freeze({ Healthy: 3, Neutral: 2, 'Dead Money': 1 });
+export const TRAP_RANK = Object.freeze({ 'Dividend trap': 2, 'No trap': 1, 'Not applicable': 0 });
 
 /**
  * Column definitions. `first` is the direction of the first click: the one a
@@ -50,6 +60,31 @@ export const BOARD_COLUMNS = Object.freeze([
 ].map((column) => Object.freeze(column)));
 
 export const DEFAULT_SORT = Object.freeze({ key: 'trendRegime', direction: 'descending' });
+
+/**
+ * V5.2: the Decision Radar's column set. Stops sort tightest first (a stop of −7% is above one of
+ * −25%), so the first click on a stop column lists the calmest assets first.
+ */
+export const RADAR_COLUMNS = Object.freeze([
+  { id: 'ticker', label: 'Asset', tier: 'a', first: 'ascending' },
+  { id: 'healthTier', label: 'Radar tier', metric: 'healthTier', tier: 'a', first: 'descending', then: 'healthScore' },
+  { id: 'stopMedium', label: 'Stop 3-6 mo', metric: 'stopMedium', tier: 'a', first: 'descending' },
+  { id: 'healthScore', label: 'Score', metric: 'healthScore', tier: 'b', first: 'descending' },
+  { id: 'dividendTrap', label: 'Div trap', metric: 'dividendTrap', tier: 'b', first: 'descending', then: 'healthScore' },
+  { id: 'trailingYield', label: 'Yield', metric: 'trailingYield', tier: 'b', first: 'descending' },
+  { id: 'trendRegime', label: 'Trend', metric: 'trendRegime', tier: 'b', first: 'descending', then: 'relativeStrength3m' },
+  { id: 'relativeStrength3m', label: 'RS 3M', metric: 'relativeStrength3m', tier: 'c', first: 'descending' },
+  { id: 'stopShort', label: 'Stop 2-4 wk', metric: 'stopShort', tier: 'c', first: 'descending' },
+  { id: 'stopLong', label: 'Stop 1 yr+', metric: 'stopLong', tier: 'c', first: 'descending' },
+].map((column) => Object.freeze(column)));
+
+export const RADAR_SORT = Object.freeze({ key: 'healthTier', direction: 'descending' });
+
+/** The two column sets, by the id the toolbar switch uses. */
+export const COLUMN_SETS = Object.freeze({
+  overview: Object.freeze({ label: 'Overview', columns: BOARD_COLUMNS, sort: DEFAULT_SORT }),
+  radar: Object.freeze({ label: 'Decision Radar', columns: RADAR_COLUMNS, sort: RADAR_SORT }),
+});
 
 /**
  * Order rows by one column.
@@ -83,7 +118,10 @@ export function sortRows(rows, key, direction = 'descending', then = null) {
 export function mountLeaderboardView(root, app) {
   const { store, actions, h } = app;
   const { esc } = h;
+  let set = 'overview';
   let sort = { ...DEFAULT_SORT };
+  const columns = () => COLUMN_SETS[set].columns;
+  const defaultSort = () => COLUMN_SETS[set].sort;
   const expanded = new Set(); // tickers whose details row is open
   const tierClass = (column) => (column.tier === 'a' ? '' : ` class="col-${column.tier}"`);
   let dirty = true;
@@ -94,11 +132,14 @@ export function mountLeaderboardView(root, app) {
   function rowFor(asset) {
     const metrics = {};
     const values = { ticker: asset.ticker };
-    for (const column of BOARD_COLUMNS) {
-      if (!column.metric) continue;
+    for (const column of [...BOARD_COLUMNS, ...RADAR_COLUMNS]) {
+      if (!column.metric || column.id in metrics) continue;
       const metric = app.trace(asset.ticker, column.metric);
       metrics[column.id] = metric;
       if (column.id === 'trendRegime') values.trendRegime = metric && metric.status === 'ok' ? TREND_RANK[metric.value] ?? null : null;
+      // Indices have no radar: their N/A sinks to the bottom like any missing value.
+      else if (column.id === 'healthTier') values.healthTier = metric && metric.status === 'ok' ? TIER_RANK[metric.value] ?? null : null;
+      else if (column.id === 'dividendTrap') values.dividendTrap = metric && metric.status === 'ok' ? TRAP_RANK[metric.value] ?? null : null;
       // Prices are compared in the display currency, so SGD and USD assets sort on one scale.
       else if (column.id === 'price') values.price = metric && metric.status === 'ok' ? h.money(metric.value, asset.currency).value : null;
       // Traded value is compared in one currency too.
@@ -112,8 +153,14 @@ export function mountLeaderboardView(root, app) {
 
   function valueMarkup(column, metric) {
     if (!metric || metric.status !== 'ok') return '<span class="badge badge--na">N/A</span>';
-    if (column.id === 'trendRegime') {
-      return `<span class="badge badge--trend badge--${metric.tone}">${h.toneMark(metric.tone)}${esc(metric.value)}</span>`;
+    if (column.id === 'trendRegime' || column.id === 'healthTier') {
+      const held = column.id === 'healthTier' && metric.meta.held ? ' (held)' : '';
+      return `<span class="badge badge--trend badge--${metric.tone}">${h.toneMark(metric.tone)}${esc(metric.value)}${held}</span>`;
+    }
+    if (column.id === 'healthScore') return `${h.toneMark(metric.tone)}<span class="cell__value">${esc(h.formatNumber(metric.value, 0))} <span class="cell__unit">of 4</span></span>`;
+    if (column.id === 'dividendTrap') {
+      if (metric.value === 'Dividend trap') return `<span class="badge badge--sm badge--risky">${h.toneMark('risky')}Div trap</span>`;
+      return `<span class="cell__value cell__value--muted">${esc(metric.value === 'No trap' ? 'No trap' : 'Yield < 3%')}</span>`;
     }
     if (column.id === 'headlineTone') {
       const word = String(metric.meta.label ?? '');
@@ -174,7 +221,7 @@ export function mountLeaderboardView(root, app) {
 
   function detailsRow(row, state, span, rangeShort) {
     const open = expanded.has(row.ticker);
-    const items = BOARD_COLUMNS.filter((column) => column.tier !== 'a').map((column) => `
+    const items = columns().filter((column) => column.tier !== 'a').map((column) => `
       <div class="det-${column.tier}">
         <div class="board__details-label">${esc(column.ranged ? `${column.label} · ${rangeShort}` : column.label)}</div>
         ${cellButton(column, row, 'details')}
@@ -195,7 +242,7 @@ export function mountLeaderboardView(root, app) {
       <tr data-ticker="${esc(row.ticker)}" data-selected="${state.selected.includes(row.ticker)}">
         <td class="board__rank col-b">${position + 1}</td>
         ${assetCell(row)}
-        ${BOARD_COLUMNS.filter((column) => column.metric).map((column) => `<td${tierClass(column)}>${cellButton(column, row, 'row')}</td>`).join('')}
+        ${columns().filter((column) => column.metric).map((column) => `<td${tierClass(column)}>${cellButton(column, row, 'row')}</td>`).join('')}
         <td class="col-x">
           <button type="button" class="icon-btn board__expand" data-action="expand" data-ticker="${esc(row.ticker)}" data-key="${esc(`board|expand|${row.ticker}`)}"
             aria-expanded="${open}" aria-controls="${esc(detailsId)}" aria-label="${esc(`${open ? 'Hide' : 'Show'} more columns for ${row.ticker}`)}">${open ? '−' : '+'}</button>
@@ -240,6 +287,38 @@ export function mountLeaderboardView(root, app) {
     return `<p class="matrix__sub"><strong>Regime track record</strong> (average return over the next ${s.horizon} sessions${span}, ${s.assets} assets): ${labels}, against ${pct(s.all.mean)} on all days. The Technical score's mean rank IC was ${esc(ic)} (positive for ${s.positiveIc} of ${s.assets}): no label or score predicted the next month.</p>`;
   }
 
+  /** V5.2: what followed each health tier, and how often the medium stop was hit, across the watchlist. */
+  function radarRecordLine() {
+    const job = app.radarRecord();
+    if (!job.result) return job.status === 'running' ? '<p class="matrix__sub">Replaying the Decision Radar over five years in the background…</p>' : '';
+    const s = job.result.summary;
+    if (!s.assets) return '';
+    const pct = (value, digits = 1) => esc(h.signedPercent(value, digits));
+    const tiers = ['Healthy', 'Neutral', 'Dead Money'].filter((tier) => s.tiers[tier] && s.tiers[tier].count)
+      .map((tier) => `${tier} ${pct(s.tiers[tier].mean)} (${pct(s.tiers[tier].excess)} vs its average day)`).join(', ');
+    const month = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const span = s.span ? `, ${esc(month(s.span.from))} to ${esc(month(s.span.to))}` : '';
+    const ic = String(h.formatNumber(s.meanIc, 2)).replace('-', '−');
+    const medium = s.stops.medium;
+    const stops = medium && medium.entries
+      ? ` Entered at any past close, the medium stop was hit within six months ${esc(h.formatPercent(medium.hitShare, 0))} of the time, and ${esc(h.formatPercent(medium.recoveredShare, 0))} of those stop-outs were back above the exit by the end.`
+      : '';
+    return `<p class="matrix__sub"><strong>Radar track record</strong> (total return over the next ${s.horizon} sessions${span}, ${s.assets} assets): ${tiers}. The score's mean rank IC was ${esc(ic)} (positive for ${s.positiveIc} of ${s.icAssets}, reliable for ${s.meaningful}): no tier predicted the next three months.${stops}</p>`;
+  }
+
+  /** V5.2: Overview or Decision Radar columns. */
+  function setToggle() {
+    return `
+      <fieldset class="segmented board__sets">
+        <legend class="sr-only">Columns</legend>
+        ${Object.entries(COLUMN_SETS).map(([id, entry]) => `
+          <label>
+            <input type="radio" name="board-set" value="${id}" data-key="board|set|${id}"${id === set ? ' checked' : ''}>
+            <span>${esc(entry.label)}</span>
+          </label>`).join('')}
+      </fieldset>`;
+  }
+
   function render() {
     const state = store.getState();
     if (!state.snapshot) {
@@ -249,12 +328,12 @@ export function mountLeaderboardView(root, app) {
     dirty = false;
     const range = h.rangeInfo(state.range);
     const total = state.snapshot.assets.length;
-    const visible = filterAssets(state.snapshot.assets, state.filters, app.trends());
-    const sortedBy = BOARD_COLUMNS.find((column) => column.id === sort.key) ?? BOARD_COLUMNS[1];
+    const visible = filterAssets(state.snapshot.assets, state.filters, app.trends(), app.tiers());
+    const sortedBy = columns().find((column) => column.id === sort.key) ?? columns()[1];
     const rows = sortRows(visible.map(rowFor), sort.key, sort.direction, sortedBy.then ?? null);
-    const thenBy = sortedBy.then ? BOARD_COLUMNS.find((column) => column.id === sortedBy.then) : null;
+    const thenBy = sortedBy.then ? columns().find((column) => column.id === sortedBy.then) : null;
     const sortedText = `${sortedBy.label}${thenBy ? `, then ${thenBy.label}` : ''}`;
-    const span = BOARD_COLUMNS.length + 3;
+    const span = columns().length + 3;
     const filtered = hasActiveFilters(state.filters);
 
     const table = rows.length ? `
@@ -263,7 +342,7 @@ export function mountLeaderboardView(root, app) {
         <thead>
           <tr>
             <th scope="col" class="col-b"><span class="board__heading" title="Position in the current order">#</span></th>
-            ${BOARD_COLUMNS.map((column) => headCell(column, range.short)).join('')}
+            ${columns().map((column) => headCell(column, range.short)).join('')}
             <th scope="col" class="col-x"><span class="sr-only">More columns</span></th>
             <th scope="col" class="col-b"><span class="sr-only">In the comparison</span></th>
           </tr>
@@ -282,19 +361,21 @@ export function mountLeaderboardView(root, app) {
       root.innerHTML = `
         <header class="view-toolbar">
           <div>
-            <h1 class="matrix__title" id="leaderboard-title">Leaderboard</h1>
+            <h1 class="matrix__title" id="leaderboard-title">Leaderboard${set === 'radar' ? ' · Decision Radar' : ''}</h1>
             <p class="matrix__sub">${rows.length} of ${total} assets${filtered ? ' (filtered)' : ''} · sorted by ${esc(sortedText)} · amounts in ${esc(state.currency)} · period columns cover the last ${esc(range.label)}</p>
             ${backtestLine()}
+            ${radarRecordLine()}
           </div>
           <div class="toolbar-actions">
-            ${sort.key !== DEFAULT_SORT.key || sort.direction !== DEFAULT_SORT.direction ? '<button type="button" class="btn btn--sm" data-action="reset-sort" data-key="board|reset-sort">Default order</button>' : ''}
+            ${setToggle()}
+            ${sort.key !== defaultSort().key || sort.direction !== defaultSort().direction ? '<button type="button" class="btn btn--sm" data-action="reset-sort" data-key="board|reset-sort">Default order</button>' : ''}
             <span class="pill-note">${state.selected.length} of ${MAX_SELECTED} in the comparison</span>
           </div>
         </header>
         ${state.mode === 'guided' ? `
           <div class="guide-note guided-only">
             <span class="guide-note__badge">Guided</span>
-            <span>The trend regime says where each price stands against its own averages: a description, not a forecast, and the header above shows what followed each one. The Technical and Fundamental scores are separate readouts, never blended into one rating. Select a column heading to rank by it, and any value to see its working. Return, volatility and drawdown follow the time range; regimes and scores always use the full year. News tone and the 30-day projection are context only.</span>
+            <span>The trend regime says where each price stands against its own averages: a description, not a forecast, and the header above shows what followed each one. The Decision Radar columns show each asset's health tier, score, dividend-trap check and the stops of the three horizons: the header shows what followed each tier too. The Technical and Fundamental scores are separate readouts, never blended into one rating. Select a column heading to rank by it, and any value to see its working. Return, volatility and drawdown follow the time range; regimes and scores always use the full year. News tone and the 30-day projection are context only.</span>
           </div>` : ''}
         ${table}`;
     });
@@ -314,7 +395,7 @@ export function mountLeaderboardView(root, app) {
     const { action, ticker } = control.dataset;
     switch (action) {
       case 'sort': {
-        const column = BOARD_COLUMNS.find((item) => item.id === control.dataset.sort);
+        const column = columns().find((item) => item.id === control.dataset.sort);
         if (!column) break;
         if (sort.key === column.id) sort = { key: column.id, direction: sort.direction === 'ascending' ? 'descending' : 'ascending' };
         else sort = { key: column.id, direction: column.first };
@@ -322,7 +403,7 @@ export function mountLeaderboardView(root, app) {
         break;
       }
       case 'reset-sort':
-        sort = { ...DEFAULT_SORT };
+        sort = { ...defaultSort() };
         render();
         break;
       case 'trace':
@@ -345,11 +426,19 @@ export function mountLeaderboardView(root, app) {
     }
   });
 
+  root.addEventListener('change', (event) => {
+    const control = event.target;
+    if (!(control instanceof HTMLInputElement) || control.name !== 'board-set' || !control.checked || !COLUMN_SETS[control.value]) return;
+    set = control.value;
+    sort = { ...defaultSort() };
+    render();
+  });
+
   store.subscribe((next, previous) => {
     const structural = next.snapshot !== previous.snapshot || next.filters !== previous.filters
       || next.selected !== previous.selected || next.currency !== previous.currency
       || next.range !== previous.range || next.mode !== previous.mode || next.live.fx !== previous.live.fx
-      || next.compute.backtest !== previous.compute.backtest;
+      || next.compute.backtest !== previous.compute.backtest || next.compute.radarRecord !== previous.compute.radarRecord;
     if (next.view !== previous.view) {
       if (next.view === 'leaderboard' && (dirty || structural)) render();
       else if (structural) dirty = true;

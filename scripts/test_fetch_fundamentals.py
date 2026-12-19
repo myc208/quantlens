@@ -1518,7 +1518,7 @@ class RiskFirstBriefing(unittest.TestCase):
         lines = text.split("\n")
         self.assertEqual(lines[0], "QuantLens daily briefing · Fri 20 Nov 2026")
         self.assertTrue(lines[1].startswith("🔴 Market mood: nervous"))
-        order = ["⚡ What happened today", "US / Global · 2 heading up · 1 climbing back · 2 heading down",
+        order = ["⚡ Worth knowing today", "US / Global · 2 heading up · 1 climbing back · 2 heading down",
                  "SGX · 1 heading up · 1 heading down", "Crypto (24/7) · 2 heading down", "Next 30 days",
                  "Where things stand: 3 heading up · 1 climbing back · 5 heading down", "✅ 10/10 fresh"]
         positions = [text.index(marker) for marker in order]
@@ -1555,7 +1555,7 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_a_quiet_day_has_no_trigger_block_and_never_says_nothing_happened(self):
         calm = [dict(row, zScore=0.2, dailyReturn=0.001) for row in self.signals()]
         text = self.text(signals=calm, snapshot=self.snapshot(regime_rows=[["2026-11-20", 13.1, 14.2, 17.1]]))
-        self.assertNotIn("What happened today", text)
+        self.assertNotIn("Worth knowing today", text)
         for banned in ("No notable", "No heading up", "No heading down", "No shifts", "Movers:"):
             self.assertNotIn(banned, text)
 
@@ -1662,8 +1662,80 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_flips_sit_after_moves_and_before_tone(self):
         rows = [self.row("MU", dailyReturn=-0.139, zScore=-2.63, trendHistory=self.states(("Uptrend", True, True), ("Recovering", False, True), ("Recovering", False, True)))]
         shifts = [{"ticker": "MU", "from": "positive", "to": "negative", "before": 0.5, "after": -0.5, "delta": -1.0, "headline": "H"}]
-        block = self.text(signals=rows, shifts=shifts).split("⚡ What happened today\n")[1].split("\n\n")[0].split("\n")
-        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Tone"])
+        block = self.text(signals=rows, shifts=shifts).split("⚡ Worth knowing today\n")[1].split("\n\n")[0].split("\n")
+        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Headline tone"])
+
+    # --- T7 Dead Money crossings and T8 macro-regime changes (V5.2) ------------------
+
+    @staticmethod
+    def tiers(*specs):
+        """(tier, score) per session, oldest first, on consecutive dates."""
+        days = ["2026-11-18", "2026-11-19", "2026-11-20"][-len(specs):]
+        return [{"date": day, "tier": tier, "score": score} for day, (tier, score) in zip(days, specs)]
+
+    def test_a_move_into_dead_money_fires_on_its_first_session_only(self):
+        dead, neutral, healthy = ("Dead Money", 1), ("Neutral", 2), ("Healthy", 3)
+        into = self.row("AMD", tierHistory=self.tiers(neutral, neutral, ("Dead Money", 0)))
+        self.assertEqual(ff.tier_crossing(into), {"ticker": "AMD", "from": "Neutral", "to": "Dead Money", "direction": "into", "score": 0, "date": "2026-11-20"})
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(neutral, dead, dead))))       # the day after: not again
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(dead, neutral, dead))))       # a one-day pop out and back
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(healthy, neutral, healthy))))  # Healthy <-> Neutral is not a trigger
+        self.assertIsNone(ff.tier_crossing(self.row("AMD", tierHistory=self.tiers(neutral, dead))))             # too short a history
+
+    def test_leaving_dead_money_needs_a_second_close(self):
+        dead, neutral, healthy = ("Dead Money", 1), ("Neutral", 2), ("Healthy", 3)
+        self.assertIsNone(ff.tier_crossing(self.row("C6L.SI", "sgx", tierHistory=self.tiers(dead, dead, neutral))))
+        out = ff.tier_crossing(self.row("C6L.SI", "sgx", tierHistory=self.tiers(dead, healthy, healthy)))
+        self.assertEqual((out["from"], out["to"], out["direction"], out["score"]), ("Dead Money", "Healthy", "out", 3))
+        self.assertEqual(ff.tier_text(out), "C6L.SI out of Dead Money, now Healthy (3 of 4)")
+        self.assertEqual(ff.tier_text({"ticker": "AMD", "to": "Dead Money", "direction": "into", "score": 0}), "AMD dropped to Dead Money (0 of 4 checks)")
+
+    def test_tier_crossings_are_reported_once_per_session_into_first_and_crypto_only_at_weekends(self):
+        dead, neutral = ("Dead Money", 1), ("Neutral", 2)
+        rows = [self.row("TSLA", tierHistory=self.tiers(dead, neutral, neutral)), self.row("AMD", tierHistory=self.tiers(neutral, neutral, dead)),
+                self.row("^GSPC", assetClass="index", tradable=False, tierHistory=self.tiers(neutral, neutral, dead))]
+        text = self.text(signals=rows, previous=self.previous_for(rows, "2026-11-19"))
+        self.assertIn("• Health tiers: AMD dropped to Dead Money (1 of 4 checks) · TSLA out of Dead Money, now Neutral (2 of 4)", text)
+        self.assertNotIn("^GSPC dropped", text)
+        self.assertNotIn("Health tiers", self.text(signals=rows, previous=self.previous_for(rows, "2026-11-20")))   # same session again
+        coins = rows + [self.row("ETH-USD", "crypto", tierHistory=self.tiers(neutral, neutral, dead))]
+        weekend = self.text(signals=coins, now=self.SUNDAY, previous=self.previous_for(coins, "2026-11-19"))
+        self.assertIn("• Health tiers: ETH-USD dropped to Dead Money (1 of 4 checks)", weekend)
+        many = [self.row(f"T{i}", tierHistory=self.tiers(neutral, neutral, dead)) for i in range(6)]
+        self.assertIn("· +2 more", self.text(signals=many, previous=self.previous_for(many, "2026-11-19")))
+
+    @staticmethod
+    def stress_block(state, flags, active=3):
+        pillars = {name: {"flag": name in flags} for name in ff.STRESS_PILLARS}
+        return {"state": state, "active": active, "multiplier": ff.STRESS_MULTIPLIERS[state], "asOf": "2026-11-20", "pillars": pillars}
+
+    def test_a_change_of_macro_regime_is_a_trigger_with_the_pillars_that_moved(self):
+        snapshot, previous = self.snapshot(), self.previous()
+        snapshot["macro"]["stress"] = self.stress_block("Cautious", {"credit"})
+        previous["macro"]["stress"] = self.stress_block("Calm", set())
+        change = ff.stress_change(snapshot, previous)
+        self.assertEqual((change["from"], change["to"], change["raised"], change["cleared"], change["multiplier"]), ("Calm", "Cautious", ["credit"], [], 1.15))
+        self.assertIn("• Market backdrop: calm → cautious · warning on: lenders demanding more from risky borrowers · stops now get ×1.15 room",
+                      self.text(snapshot=snapshot, previous=previous))
+        records = ff.collect_triggers(snapshot, self.signals(), None, previous, self.WEEKDAY, weekend=False)
+        kinds = [record["kind"] for record in records]
+        self.assertEqual(kinds.count("stress"), 1)
+        self.assertEqual(kinds, sorted(kinds, key=ff.TRIGGER_KINDS.index))           # after the VIX curve, before the moves
+        self.assertLess(kinds.index("stress"), kinds.index("move"))
+        back = ff.stress_text({"from": "Cautious", "to": "Calm", "raised": [], "cleared": ["volatility"], "multiplier": 1.0})
+        self.assertEqual(back, "Market backdrop: cautious → calm · warning off: options traders nervous · stops back to their normal room (×1.00)")
+
+    def test_no_macro_regime_trigger_without_a_real_change(self):
+        snapshot, previous = self.snapshot(), self.previous()
+        snapshot["macro"]["stress"] = self.stress_block("Cautious", {"credit"})
+        previous["macro"]["stress"] = self.stress_block("Cautious", {"volatility"})
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # a different light, the same state
+        previous["macro"]["stress"] = self.stress_block("Calm", set(), active=1)
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # FRED came back: the count changed, not the market
+        del previous["macro"]["stress"]
+        self.assertIsNone(ff.stress_change(snapshot, previous))                     # written before V5.0
+        self.assertIsNone(ff.stress_change(snapshot, None))
+        self.assertNotIn("Market backdrop", self.text(snapshot=snapshot, previous=previous))
 
     # --- trigger records, shared with data/bot_context.json (V3.4) -----------------------
 
@@ -1673,7 +1745,7 @@ class RiskFirstBriefing(unittest.TestCase):
         snapshot, previous = self.snapshot(), self.previous()
         records = ff.collect_triggers(snapshot, rows, None, previous, self.WEEKDAY, weekend=False)
         kinds = [record["kind"] for record in records]
-        self.assertEqual(kinds, sorted(kinds, key=["macro", "vix", "move", "flip", "earnings", "tone"].index))
+        self.assertEqual(kinds, sorted(kinds, key=ff.TRIGGER_KINDS.index))
         moves = {record["ticker"]: record for record in records if record["kind"] == "move"}
         self.assertEqual(moves["MU"]["rule"], "both")                        # −13.9% and −2.63σ
         self.assertEqual(moves["VOO"]["rule"], "sigma")                      # an ETF: 3.4% is under its 5%
@@ -1745,9 +1817,19 @@ class RiskFirstBriefing(unittest.TestCase):
         shifts = [{"ticker": "^GSPC", "from": "negative", "to": "positive", "before": -0.4, "after": 0.4, "delta": 0.8, "headline": "Index"},
                   {"ticker": "WMT", "from": "positive", "to": "negative", "before": 0.24, "after": -0.09, "delta": -0.33, "headline": "W" * 90}]
         text = self.text(shifts=shifts, previous=self.previous(as_of="2026-11-20"))
-        self.assertIn("⚡ What happened today\n• Tone: WMT positive → negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
+        self.assertIn("⚡ Worth knowing today\n• Headline tone: WMT turned negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
         self.assertNotIn("Index", text)
         self.assertNotIn("Headline tone shifts", text)
+
+    def test_a_tone_shift_that_keeps_its_label_says_which_way_it_moved(self):
+        def shift(old, new, before, after):
+            return {"ticker": "BRK-B", "from": old, "to": new, "before": before, "after": after, "delta": after - before}
+        self.assertEqual(ff.tone_text(shift("positive", "positive", 0.16, 0.64)), "BRK-B more positive (+0.16 → +0.64)")
+        self.assertEqual(ff.tone_text(shift("positive", "positive", 0.55, 0.17)), "BRK-B less positive (+0.55 → +0.17)")
+        self.assertEqual(ff.tone_text(shift("negative", "negative", -0.1, -0.5)), "BRK-B more negative (−0.10 → −0.50)")
+        self.assertEqual(ff.tone_text(shift("positive", "neutral", 0.69, 0.0)), "BRK-B turned neutral (+0.69 → 0.00)")
+        for old, new in (("positive", "positive"), ("negative", "positive")):
+            self.assertNotIn(f"{old} → {new}", ff.tone_text(shift(old, new, 0.2, 0.6)))
 
     # --- next 30 days -------------------------------------------------------------
 
@@ -1791,7 +1873,7 @@ class RiskFirstBriefing(unittest.TestCase):
         text = self.text(outcome="failed", failed_step="Gate 2 (browser tests)", signals=None)
         lines = text.split("\n")
         self.assertTrue(lines[2].startswith("❌ Gate 2 (browser tests) failed, so today's data was NOT published"))
-        for absent in ("Market mood", "What happened today", "US / Global", "Next 30 days"):
+        for absent in ("Market mood", "Worth knowing today", "US / Global", "Next 30 days"):
             self.assertNotIn(absent, text)
         self.assertIn("❌ Gate 2 (browser tests) failed · held back", text)
         refresh = self.text(outcome="failed", failed_step="data refresh")
@@ -1956,7 +2038,10 @@ class BotContext(unittest.TestCase):
 
     def test_a_built_context_meets_its_contract(self):
         context = self.context()
-        self.assertEqual(list(context), ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "events", "triggers", "rotation", "assets"])
+        self.assertEqual(list(context), ["schema", "asOf", "builtAt", "source", "notes", "units", "regime", "stress", "radarRecord", "events", "triggers", "rotation", "assets"])
+        self.assertEqual(context["radarRecord"], {"na": "The Decision Radar was not replayed in this run."})
+        before = {key: value for key, value in context.items() if key != "radarRecord"}       # a V5.0 or V5.1 file
+        self.assertEqual(ff.validate_bot_context(before), [])
         self.assertEqual(ff.validate_bot_context(context, {"generatedAt": "2026-11-21T22:00:00Z", "assets": [{"ticker": "AAA"}, {"ticker": "BBB"}]}), [])
         self.assertEqual(context["builtAt"], "2026-11-16T12:00:00Z")
 
@@ -1973,6 +2058,8 @@ class BotContext(unittest.TestCase):
         self.assertTrue(errors(lambda c: c.update(stress=None)))                                           # V5.0: the macro regime
         self.assertTrue(errors(lambda c: c["assets"][0].update(radar={"tier": "Strong Buy"})))             # V5.0: a known tier
         self.assertTrue(errors(lambda c: c["triggers"].append({"kind": "rumour"})))
+        self.assertTrue(errors(lambda c: c.update(radarRecord={"tiers": {}})))                             # V5.2: three tiers or a reason
+        self.assertTrue(errors(lambda c: c.update(radarRecord={"na": ""})))
         self.assertTrue(errors(lambda c: None, {"generatedAt": "2026-11-20T22:00:00Z", "assets": [{"ticker": "AAA"}, {"ticker": "BBB"}]}))   # stale
         self.assertTrue(errors(lambda c: None, {"generatedAt": "2026-11-21T22:00:00Z", "assets": [{"ticker": "BBB"}, {"ticker": "AAA"}]}))   # order
         self.assertEqual(errors(lambda c: c["assets"][0].update(beta={"na": "BTC-USD is its own benchmark."})), [])
@@ -2014,6 +2101,10 @@ class BotContext(unittest.TestCase):
         self.assertEqual(context["triggers"], json_roundtrip(ff._rounded(ff.collect_triggers(snapshot, signals, None, None, NOW, ff.is_weekend_run(NOW)))))
         self.assertTrue(all(event["date"] >= "2026-11-16" for event in context["events"]))
         self.assertEqual(len(context["rotation"]["groups"]), 11)
+        record = context["radarRecord"]                                      # V5.2: the radar replayed
+        self.assertEqual(list(record["stops"]), ["short", "medium", "long"])
+        self.assertEqual(sum(record["tiers"][tier]["days"] for tier in ("Healthy", "Neutral", "Dead Money")) > 0, True)
+        self.assertEqual(ff.validate_radar_record(record), [])
 
     def test_the_committed_context_meets_its_contract(self):
         if not ff.BOT_CONTEXT_PATH.exists():

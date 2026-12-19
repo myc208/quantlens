@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCommand, runCommand, assetCard, detailsCard, regimeLines, COMMANDS } from '../src/commands.js';
-import { radarLines, radarCard, stressLines, stopLines, horizonLines, hasRadar, NOT_YET, HORIZONS } from '../src/radar.js';
+import { radarLines, radarCard, stressLines, stopLines, horizonLines, hasRadar, hasRecord, recordLines, NOT_YET, HORIZONS } from '../src/radar.js';
 import { factsDigest } from '../src/digest.js';
 import { rules } from '../src/prompt.js';
 import { unsupportedNumbers } from '../src/numbers.js';
@@ -326,4 +326,26 @@ test('/radar through the webhook: one MarkdownV2 reply, and the logs hold no tok
   const logged = logs.join('\n');
   assert.match(logged, /"command":"radar"/);
   for (const secret of [TOKEN, String(CHAT), GEMINI_KEY, 'How the watchlist', '/radar']) assert.ok(!logged.includes(secret), `log leaks ${secret}`);
+});
+
+/** The pooled track record of 19 Dec 2026, as bot_context.mjs exported it (V5.2). */
+const RECORD = {"from": "2022-07-08", "to": "2026-10-15", "assets": 26, "horizon": 63, "all": 0.0830422, "tiers": {"Healthy": {"days": 9413, "mean": 0.0716656, "excess": -0.0164707, "upShare": 0.62573}, "Neutral": {"days": 4435, "mean": 0.0719023, "excess": -0.00254066, "upShare": 0.608343}, "Dead Money": {"days": 7636, "mean": 0.103536, "excess": 0.0217793, "upShare": 0.631875}}, "meanIc": -0.168, "positiveIc": 6, "icAssets": 26, "reliable": 0, "multiplier": 1, "stops": {"short": {"hold": 21, "entries": 27824, "stopMean": 0.0951128, "hitShare": 0.199288, "recoveredShare": 0.562489, "armedShare": 0.23451, "exitMean": -0.109418}, "medium": {"hold": 126, "entries": 25094, "stopMean": 0.165102, "hitShare": 0.251415, "recoveredShare": 0.736725, "armedShare": 0.477803, "exitMean": -0.193804}, "long": {"hold": 252, "entries": 21818, "stopMean": 0.191417, "hitShare": 0.228069, "recoveredShare": 0.7709, "armedShare": 0.535292, "exitMean": -0.23338}}};
+
+test('/radar ends with what happened next in the past, and the digest carries the figures', () => {
+  const withRecord = { ...clone(FIXTURE_V5), radarRecord: RECORD };
+  assert.equal(hasRecord(FIXTURE_V5), false);
+  assert.equal(hasRecord(withRecord), true);
+  const lines = reply('/radar', withRecord);
+  const at = lines.indexOf('📜 What happened next, in the past');
+  assert.ok(at > 0, lines.join('\n'));
+  assert.equal(lines[at + 1], 'Since 8 Jul 2022, in the 3 months after a day in Weakest · Dead Money, assets here returned +10.4% on average, against +7.2% after a Healthy day. So a tier has not told you what comes next: it describes the past year.');
+  assert.equal(lines[at + 2], 'A 6-month stop like the one in /check was hit 25% of the time, and 74% of those prices were back above where they were sold by the end of the six months.');
+  assert.ok(!reply('/radar').includes('📜 What happened next, in the past'));               // written before V5.2
+  const exact = plain(recordLines(withRecord));
+  assert.match(exact[0], /^Track record, 8 Jul 2022 to 15 Oct 2026, 26 assets, total return over the next 63 sessions: Healthy \+7\.2% \(−1\.6% vs the asset's average day, 9413 days\)/);
+  assert.match(exact[0], /no tier predicted the next three months\.$/);
+  assert.match(exact[1], /^Stops replayed at every past close \(×1\.00, on closes\): short \(about 9\.5% below\) hit 20% of the time within 1 month/);
+  const digest = factsDigest(withRecord);
+  assert.ok(digest.includes(exact[0]) && digest.includes(exact[1]));
+  assert.match(rules(withRecord), /quote the Track record lines: past tiers did not predict the next three months/);
 });

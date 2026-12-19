@@ -47,7 +47,7 @@ test('the digest carries the regime, triggers, rotation and the next 30 days as 
   const digest = factsDigest(FIXTURE);
   for (const line of lines(regimeLines(FIXTURE)).filter((line) => line !== footer(FIXTURE))) assert.ok(digest.includes(line), line);
   for (const line of lines(upcomingLines(FIXTURE)).slice(1, -1)) assert.ok(digest.includes(line), line);
-  assert.ok(digest.includes('• Tone: WMT negative → positive (−0.09 → +0.26)'));
+  assert.ok(digest.includes('• Headline tone: WMT turned positive (−0.09 → +0.26)'));
   assert.ok(digest.includes('Defensives: +28.2% · +20.5% (WMT, LLY)'));
   const order = ['== Market regime ==', '== Triggers ==', '== Rotation ==', '== Next 30 days ==', '== Rankings ==', '== Assets =='].map((heading) => digest.indexOf(heading));
   assert.ok(order.every((index, i) => index > 0 && (i === 0 || index > order[i - 1])), `sections in order: ${order}`);

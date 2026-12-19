@@ -10,7 +10,9 @@
 
 > QuantLens is an educational tool. Its trend regimes, scores, position sizes, risk figures and portfolio statistics come from fixed, published rules so that they can be checked. They describe the past, do not predict returns, and are not financial advice.
 
-**What V5.1 adds: plain English by default.** The Telegram agent and the daily briefing now speak to a beginner investor. `/check D05` reads "Heading down · swings about 13% harder than the market · Weakest · Dead Money: passed 0 of 4 health checks", then gives the risk boundary for a 3-to-6-month hold: the initial stop, the breakeven trigger and the trail, each as a distance from the last close and a tick price, with the ex-dividend and earnings-gap warnings. A new `/details D05` holds the exact figures (scores, relative strength, beta, EWMA volatility, VaR, Amihud, the radar's four points and all three stop horizons). `/radar`, `/regime`, `/rotation`, `/upcoming` and the daily briefing are worded the same way ("6 heading up", "MU −13.9% (very big for it)"). One module (`worker/src/plain.js`) puts every published figure into words and recomputes nothing, and Gemini still reads the exact figures, so its number check is unchanged. See [Telegram agent](#telegram-agent).
+**What V5.2 adds: the Decision Radar, checked and put to work.** A replay of the radar over the stored years asks what followed each tier and how often each horizon's stop was hit by ordinary swings, and publishes the answer as it is: after a Dead Money day the watchlist returned +10.4% over the next three months on average, after a Healthy day +7.2%, so the tiers describe the past year and did not predict the next quarter; a medium stop was hit within six months 25% of the time, and three in four of those prices were back above the exit by the end. The Leaderboard gets a Decision Radar column set (tier, score, dividend trap, yield, the three stops, all sortable) and the radar filter now narrows it; the Portfolio tab shows the mix's weight in each tier and in dividend traps, and how far it would be from today's closes if every medium stop were hit at once. The briefing and `/triggers` report Dead Money crossings and macro-regime changes (not the noisier Healthy ↔ Neutral), a tone line says which way the tone moved, and the ⚡ block is headed "Worth knowing today". A weekly workflow asks the bot's Gemini model ten fixed questions and fails on a figure not in the snapshot, advice or a forecast. Still stateless and zero cost. See [What followed each tier](#what-followed-each-tier-v52).
+
+**V5.1 added plain English by default.** The Telegram agent and the daily briefing speak to a beginner investor. `/check D05` reads "Heading down · swings about 13% harder than the market · Weakest · Dead Money: passed 0 of 4 health checks", then gives the risk boundary for a 3-to-6-month hold: the initial stop, the breakeven trigger and the trail, each as a distance from the last close and a tick price, with the ex-dividend and earnings-gap warnings. A new `/details D05` holds the exact figures (scores, relative strength, beta, EWMA volatility, VaR, Amihud, the radar's four points and all three stop horizons). `/radar`, `/regime`, `/rotation`, `/upcoming` and the daily briefing are worded the same way ("6 heading up", "MU −13.9% (very big for it)"). One module (`worker/src/plain.js`) puts every published figure into words and recomputes nothing, and Gemini still reads the exact figures, so its number check is unchanged. See [Telegram agent](#telegram-agent).
 
 **V5.0 added the Decision Radar.** Three questions about every holding, answered from data and never as an instruction: how healthy has it been, is its yield a trap, and where would a volatility-sized stop sit for the horizon it is held? A health score of 0 to 4 on total return (trend, strength against VOO, the STI ETF or Bitcoin, momentum, drawdown) places each asset in a tier: Healthy, Neutral, or Dead Money once it has scored 0-1 on three sessions running. A dividend-trap check flags a high yield that comes from a falling price. Two-stage stops for a short, medium and long hold (an initial stop from EWMA volatility, a breakeven trigger, then a trail) are shown as percentages and as prices rounded to the exchange's tick, with ex-dividend and earnings-gap warnings. Every stop is widened by a three-pillar macro regime (volatility from the VIX curve, credit and rates from FRED): Calm ×1.00, Cautious ×1.15 or Stressed ×1.35. On the site: a Macro reading with three pillar pills in the top bar, a radar filter and badges in the screener, and a stop planner in Compare. In the Telegram agent (V4.1): `/radar`, a richer `/check`, and Gemini answering "what's a good stop-loss for D05 if I hold for 6 months?" by quoting the precomputed stops. Still stateless, still zero cost, still no forecast. See [Decision Radar](#decision-radar).
 
@@ -72,8 +74,8 @@
 | Feature | What the user sees |
 |---|---|
 | **Compare** | Up to three assets in columns: trend regime and what followed it over four years, live or last price, a price chart with a dotted 30-day projection, period statistics, tail risk, market sensitivity, liquidity, upcoming events, technical indicators, fundamentals, recent headlines, correlation and suggested position size. |
-| **Leaderboard** | The whole watchlist in one sortable table, ranked by trend regime and then 3-month relative strength by default, with the Technical and Fundamental scores as separate columns, Beta and traded value, an `Earnings 23d` chip on any stock reporting within 30 days and the watchlist-wide regime track record in its header. It respects the screener filters, and shows as many columns as its own width allows. |
-| **Portfolio sandbox** | Up to eight assets with weight sliders. Annualised return, volatility, Sharpe ratio and diversification ratio, beta to the S&P 500, concentration and the effective number of bets, who carries the risk, and where the mix sits among 2,000 alternative mixes. A banner names holdings that are one crowded bet. **Crash replays** buy the mix at four S&P 500 highs and hold it to the lows, in your currency, against the index. |
+| **Leaderboard** | The whole watchlist in one sortable table, ranked by trend regime and then 3-month relative strength by default (V5.2: or switched to the Decision Radar columns, ranked by tier and then score), with the Technical and Fundamental scores as separate columns, Beta and traded value, an `Earnings 23d` chip on any stock reporting within 30 days and the watchlist-wide regime track record in its header. It respects the screener filters, and shows as many columns as its own width allows. |
+| **Portfolio sandbox** | Up to eight assets with weight sliders. V5.2: the mix on the Decision Radar (weight by tier and in dividend traps, the loss if every medium stop were hit). Annualised return, volatility, Sharpe ratio and diversification ratio, beta to the S&P 500, concentration and the effective number of bets, who carries the risk, and where the mix sits among 2,000 alternative mixes. A banner names holdings that are one crowded bet. **Crash replays** buy the mix at four S&P 500 highs and hold it to the lows, in your currency, against the index. |
 | **Rotation** | The 26 tradable assets, or 11 groups at their median member, plotted by 3-month (across) and 1-month (up) relative strength: Leading, Weakening, Lagging or Improving. Against the S&P 500 in USD by default, or each asset's own market; a table twin lists every value. |
 | **Market regime** | Normal, elevated or stressed, read from the VIX term structure, in the top bar and, while the curve is inverted, as a banner over every view. Context only: it changes no score, trend regime or position size. |
 | **Decision Radar** | V5.0. A three-pillar macro regime (volatility, credit, rates) in the top bar; each asset's health tier (Healthy, Neutral, Dead Money) and 0-4 score on total return, and a dividend-trap check, in the screener and in Compare; and a Two-Stage Stop Planner for a short, medium or long hold: the initial stop, the breakeven trigger and the trail as percentages and tick-rounded prices, widened by the regime, with ex-dividend and earnings-gap warnings. Descriptions and risk boundaries, not forecasts or advice. |
@@ -207,6 +209,7 @@ flowchart LR
 scripts/watchlist.json                     the 30 assets to track
 .github/workflows/sync-macro-calendar.yml  monthly: refresh the macro calendar, run both gates, open a pull request
 .github/workflows/worker.yml               the Telegram agent's tests, on changes to worker/ or the export
+.github/workflows/gemini-check.yml         weekly: ten golden questions to the agent's Gemini model (V5.2)
 scripts/macro_calendar.json                FOMC decisions and minutes, US CPI releases, NYSE and SGX holidays and half days
 scripts/sync_macro_calendar.py             the monthly calendar sync (Fed page, FRED, exchange_calendars, data.gov.sg)
 scripts/fetch_fundamentals.py              prices, history, dividends, events, statements, news, yields,
@@ -215,7 +218,7 @@ scripts/fetch_fundamentals.py              prices, history, dividends, events, s
                                            FRED pillars of the macro regime (V5.0)
 scripts/signals.mjs                        runs the site's engines in Node.js for the briefing's signals
 scripts/bot_context.mjs                    runs the site's engines in Node.js for the agent-ready export
-scripts/test_fetch_fundamentals.py         176 unit tests for the pipeline (Gate 1)
+scripts/test_fetch_fundamentals.py         182 unit tests for the pipeline (Gate 1)
 scripts/test_sync_macro_calendar.py        26 unit tests for the calendar sync, offline (Gate 1)
 scripts/test_decision_radar.py             30 unit tests for the FRED pillars, ES3.SI and the radar export (Gate 1)
 scripts/run_browser_tests.py               headless Chrome/Edge runner for the test page (Gate 2)
@@ -234,13 +237,15 @@ src/engines/   technicalEngine.js  trendRegimeEngine.js  fundamentalEngine.js  c
                riskEngine.js  eventEngine.js  backtestEngine.js  macroCalendarEngine.js
                regimeEngine.js  factorEngine.js  liquidityEngine.js  rotationEngine.js
                sentimentEngine.js  forecastEngine.js  stressEngine.js  radarEngine.js
+               radarRecordEngine.js  portfolioRadarEngine.js
 src/ui/        telemetryBar.js  appTabs.js  commandPalette.js  screenerPanel.js
                comparisonMatrix.js  leaderboardView.js  portfolioSandbox.js  rotationView.js
                derivationDrawer.js  riskSandboxModal.js  regimeBanner.js
-tests/engines.test.html                    402 browser-run tests in 60 suites, zero dependencies
+tests/engines.test.html                    415 browser-run tests in 63 suites, zero dependencies
 worker/                                    the Telegram agent: a Cloudflare Worker, deployed by hand (V4.2)
   wrangler.toml  src/index.js  telegram.js  context.js  commands.js  plain.js  radar.js  tickers.js
-  format.js  digest.js  prompt.js  gemini.js  numbers.js  answer.js   test/  130 node --test tests, no dependencies
+  format.js  digest.js  prompt.js  gemini.js  numbers.js  answer.js   test/  141 node --test tests, no dependencies
+  scripts/golden.mjs                       the weekly Gemini answer check (V5.2)
 ```
 
 ---
@@ -399,7 +404,7 @@ flowchart TD
   CARRY --> EV
   EV --> NEWS["RSS headlines: de-duplicate, score tone"]
   NEWS --> MACRO["US 10Y, SG 10Y, five years of USD/SGD, five years of VIX9D, VIX and VIX3M"]
-  MACRO --> BENCH["ES3.SI: a year of the STI ETF, the radar's SGX benchmark (V5.0)"]
+  MACRO --> BENCH["ES3.SI: five years of the STI ETF, the radar's SGX benchmark (V5.0)"]
   BENCH --> FC["Prophet: projection and 30-day backtest, in a process pool"]
   FC --> HALF{"more than half the watchlist not fresh?"}
   HALF -->|"yes"| ABORT["exit 1: nothing written"]
@@ -766,7 +771,7 @@ One point each, on dividend-adjusted closes, so the score is about total return:
 | **Drawdown** | the close is less than 12% below its 52-week high |
 
 - **Tiers.** 3-4 is **Healthy**, 2 **Neutral**, and 0-1 **Dead Money**, but only when the score was 0-1 on each of the last three sessions; until then it is held at Neutral, so one bad day cannot flip the label. Nothing is stored: the three scores are recomputed from the price history every time.
-- **The SGX benchmark.** `ES3.SI` is downloaded each day since V5.0 (a year of adjusted closes, in the snapshot's `benchmarks` block). Until it is in a snapshot, `^STI` stands in and the derivation says it is a price index, which flatters dividend payers slightly.
+- **The SGX benchmark.** `ES3.SI` is downloaded each day since V5.0 (five years of adjusted closes since V5.2, at most 1,400 rows, one year before, in the snapshot's `benchmarks` block). Until it is in a snapshot, `^STI` stands in and the derivation says it is a price index, which flatters dividend payers slightly.
 - **Indices are left out**: they cannot be bought.
 
 ### Dividend trap
@@ -788,11 +793,42 @@ Once the price has risen by the breakeven distance, stage two raises the stop to
 - **Warnings.** An ex-dividend date within 10 trading days, with the mechanical drop at the open (the last dividend over the close); an earnings release within 15 trading days whose typical earnings-day move is larger than a horizon's stop, with the worst move on record.
 - **What a stop cannot do.** A gap (earnings, ex-dividend, news) can open beyond any stop, and an order can fill below it. The planner's stops are separate from the position sizer's ATR stop, which is unchanged.
 
+### What followed each tier (V5.2)
+
+`radarRecordEngine.js` replays the radar over the stored years. For every past session with 200 closes behind it, the score and tier are recomputed by the radar engine's own functions from the history up to that day only (the dividends, the benchmark and the volatility as they stood then), so the last replayed day is today's live tier, which Gate 2 checks. Two questions are then asked of what followed:
+
+- **Tiers.** The total return over the next 63 sessions (about three months) after each tier, against the same asset's average day, and the rank IC of the score (0-4) against it.
+- **Stops.** Each horizon's two-stage stop, entered at every past close at that day's volatility and followed on closes for its hold (short 21 sessions, medium 126, long 252): how often the initial stop was hit, how often the breakeven trigger was reached, and how often a stopped-out price was back above the exit by the end of the hold.
+
+On the 19 December 2026 snapshot (26 tradable assets, forward windows starting 8 July 2022 to 15 October 2026):
+
+| Tier | Days | Next 63 sessions, average | Against the asset's average day | Up |
+|---|---|---|---|---|
+| **Healthy** | 9,413 | +7.2% | −1.6 points | 63% |
+| **Neutral** | 4,435 | +7.2% | −0.3 points | 61% |
+| **Dead Money** | 7,636 | +10.4% | +2.2 points | 63% |
+| All scored days | | +8.3% | | |
+
+The score's mean rank IC was −0.17, positive for 6 of the 26 assets and reliable for none. **Dead Money days were followed by slightly better three months than Healthy ones**: on this watchlist a tier described the past year and did not predict the next quarter. The site and the bot say exactly that.
+
+| Stop | Typical distance | Hit within the hold | Of those, back above the exit by the end | Breakeven trigger reached |
+|---|---|---|---|---|
+| **Short** (1 month) | 9.5% | 20% | 56% | 23% |
+| **Medium** (6 months) | 16.5% | 25% | 74% | 48% |
+| **Long** (12 months) | 19.1% | 23% | 77% | 54% |
+
+A quarter of medium stops were hit within six months, and three in four of those prices were back above where they were sold by the end: on these assets a stop more often marked an ordinary swing than a lasting fall. That is the cost side of a stop, published next to it.
+
+- **Honest limits.** Overlapping windows share days, so five years hold only about fifteen independent three-month periods per asset, and the watchlist was chosen today with hindsight. The stops are replayed at ×1.00 (FRED's credit and rates pillars have no stored history), so in past stressed markets they were a little tighter than the live engine would set them and the hit rates lean high; they trigger on closes, so intraday lows and gaps are not counted. A day whose benchmark does not reach back three months cannot score the strength point and is left out: `ES3.SI` is downloaded with five years of closes since V5.2 (one before), so Singapore's record fills in from the next daily run.
+- **Where it runs.** In the Web Worker (about 1.3 seconds for the watchlist, measured in Node); in Node for the export, which carries the pooled figures (`radarRecord`).
+
 ### Where it shows
 
-- **Screener.** A *Decision Radar* filter (All, Healthy, Neutral, Dead Money, with counts) and, on each row, the tier with its score and a *Div trap* flag. The filter is in the URL as `radar=`.
-- **Compare.** A Decision Radar section under Trend: the tier (with the last three scores), the score with its four points, the trap check, and the **Two-Stage Stop Planner** with a Short, Medium and Long switch: each stage as a percentage and a tick price in the asset's own currency, with its warnings. Every value opens its derivation; a stop's derivation links to the macro regime.
-- **Telegram.** `/radar` lists the backdrop, the tiers (the weakest as "Weakest · Dead Money") and the possible traps; `/check` gives the tier, the checks passed, the trap and the medium two-stage stop with its warnings, in plain words; `/details` gives all three horizons as exact figures. See [Telegram agent](#telegram-agent).
+- **Screener.** A *Decision Radar* filter (All, Healthy, Neutral, Dead Money, with counts) and, on each row, the tier with its score and a *Div trap* flag. The filter is in the URL as `radar=`, and since V5.2 it narrows the Leaderboard and Rotation too (before, it narrowed only the screener).
+- **Compare.** A Decision Radar section under Trend: the tier (with the last three scores), the score with its four points, the trap check, and the **Two-Stage Stop Planner** with a Short, Medium and Long switch: each stage as a percentage and a tick price in the asset's own currency, with its warnings. Every value opens its derivation; a stop's derivation links to the macro regime. Since V5.2, two rows give the asset's own track record: what followed its current tier, and how often its medium stop was hit.
+- **Leaderboard (V5.2).** A switch between the *Overview* columns and a *Decision Radar* set: tier, medium stop, score, dividend trap, trailing yield and trend, then 3-month relative strength and the short and long stops on a wide table. Every column sorts: the tier ranks Healthy first and breaks ties by score, traps sort first (a checked "No trap" before a yield too low to check), and stops sort tightest first. The header gives the pooled track record.
+- **Portfolio (V5.2).** *This mix on the Decision Radar*: the allocation's weight in each tier as one bar, its weight in Dead Money and in possible dividend traps, and how far it would be below today's closes if every holding closed at its medium stop on the same day (Σ weight × stop, any index counted as unchanged and said so), with a row per holding. It reads the weights already in the URL (`p=`), so nothing new is stored; `portfolioRadarEngine.js` only adds up each holding's own radar metrics.
+- **Telegram.** `/radar` lists the backdrop, the tiers (the weakest as "Weakest · Dead Money") and the possible traps, and since V5.2 ends with what happened next in the past; `/check` gives the tier, the checks passed, the trap and the medium two-stage stop with its warnings, in plain words; `/details` gives all three horizons as exact figures; the briefing and `/triggers` name Dead Money crossings and macro-regime changes. See [Telegram agent](#telegram-agent).
 
 **On 23 November 2026**, in a sell-off with the VIX curve inverted (and the VIX pillar alone until the first FRED run: Cautious, ×1.15), 6 of the 26 tradable assets were Healthy, 5 Neutral and 15 Dead Money; 5 were dividend traps (`BHP`, `D05.SI`, `U11.SI`, `AJBU.SI`, `A17U.SI`, with yields of 4.5% to 7.1%); and many medium and long stops of the coins and the chip makers sat at the 25% cap. DBS's medium stop was −12.2% (SGD 58.04), with the breakeven trigger at +15.3% (SGD 76.20).
 
@@ -1091,7 +1127,7 @@ It earns its place as a teaching device: a visible, quantified example of why a 
 
 ## CI/CD and the testing gates
 
-The daily workflow, `.github/workflows/update-market-data.yml`, has three jobs; a second, monthly workflow keeps the macro calendar current (see [the monthly sync](#the-monthly-calendar-sync)), and a third, `worker.yml`, runs the Telegram agent's tests whenever `worker/` or `data/bot_context.json` changes (see [Telegram agent](#telegram-agent)).
+The daily workflow, `.github/workflows/update-market-data.yml`, has three jobs; a second, monthly workflow keeps the macro calendar current (see [the monthly sync](#the-monthly-calendar-sync)), a third, `worker.yml`, runs the Telegram agent's tests whenever `worker/` or `data/bot_context.json` changes, and a fourth, `gemini-check.yml` (V5.2), asks the agent's model ten fixed questions every Monday (see [Telegram agent](#telegram-agent)).
 
 ```mermaid
 flowchart LR
@@ -1105,7 +1141,7 @@ flowchart LR
   D --> REF
   P --> TEST["test"]
   PR --> TEST
-  REF --> FRED["FRED stress pillars, never blocks"] --> V["validate snapshot"] --> BCX["agent context, never blocks"] --> G1["Gate 1: 232 pipeline unit tests"] --> G2["Gate 2: 402 browser tests in headless Chrome"] --> C["commit snapshot and context"]
+  REF --> FRED["FRED stress pillars, never blocks"] --> V["validate snapshot"] --> BCX["agent context, never blocks"] --> G1["Gate 1: 238 pipeline unit tests"] --> G2["Gate 2: 415 browser tests in headless Chrome"] --> C["commit snapshot and context"]
   C --> TG["Telegram briefing, always runs, never fails the job"]
   V -.->|"any failure"| TG
   TEST --> V2["validate, Gate 1, Gate 2"]
@@ -1119,7 +1155,7 @@ flowchart LR
 | `test` | every push and pull request | Validate the committed snapshot → Gate 1 → Gate 2. |
 | `deploy` | after a successful `refresh` or `test`, never on a pull request | Publish the static site to GitHub Pages. |
 
-**Gate 1: pipeline unit tests** (`python -m unittest discover -s scripts -p "test_*.py"`). 232 tests of the Python side, 30 of them for V5.0 (FRED parsing and every pillar rule at its boundary, the stale carry-over and the VIX-only fallback with no request made, the key kept out of every message, the ES3.SI benchmark, the radar's export contract and the Python and JavaScript states agreeing): number sanitisation, the trailing-twelve-month guards, de-duplication boundaries, RSS parsing, the MAS table parser, the risk-free fallback chain, deadlines and retries, forecast helpers including a real Prophet fit on a synthetic trend, the five-year history split and its join check, dividends, earnings timing against each exchange's hours, the events block, the market regime (its rules at their boundaries, today's intraday value dropped, the fallback to a recent reading, validation that rejects a reading that does not add up), the macro calendar (offsets against New York's daylight-saving rules, meeting days, derived minutes, coverage), US and SGX half-day cutoffs (a 1:15 p.m. New York candle dropped and a 1:25 p.m. one kept; 12:15 against 12:25 in Singapore), the monthly calendar sync against offline fixtures of every source (a full sync must reproduce the committed file, a failed source keeps its entries, the FRED key never reaches a message), the agent-ready export's contract, snapshot validation, the asset-class and market rules (including the London close), the Price-to-Book check, and the whole Telegram briefing against a fake API: several recipients, every trigger at its boundary (2.50σ against 2.51σ, a 10% day against 9.99%, 5 trading days against 6, exactly 48 hours, a trend flip after one close against two), triggers not repeated at weekends, the week-ahead edition, a quiet day with no ⚡ block and no filler, the trend tally and the heading-up and heading-down lines in plain words, with no BUY, HOLD or SELL left in any edition, and a failed step moved to the top.
+**Gate 1: pipeline unit tests** (`python -m unittest discover -s scripts -p "test_*.py"`). 238 tests of the Python side, 30 of them for V5.0 (FRED parsing and every pillar rule at its boundary, the stale carry-over and the VIX-only fallback with no request made, the key kept out of every message, the ES3.SI benchmark, the radar's export contract and the Python and JavaScript states agreeing): number sanitisation, the trailing-twelve-month guards, de-duplication boundaries, RSS parsing, the MAS table parser, the risk-free fallback chain, deadlines and retries, forecast helpers including a real Prophet fit on a synthetic trend, the five-year history split and its join check, dividends, earnings timing against each exchange's hours, the events block, the market regime (its rules at their boundaries, today's intraday value dropped, the fallback to a recent reading, validation that rejects a reading that does not add up), the macro calendar (offsets against New York's daylight-saving rules, meeting days, derived minutes, coverage), US and SGX half-day cutoffs (a 1:15 p.m. New York candle dropped and a 1:25 p.m. one kept; 12:15 against 12:25 in Singapore), the monthly calendar sync against offline fixtures of every source (a full sync must reproduce the committed file, a failed source keeps its entries, the FRED key never reaches a message), the agent-ready export's contract, snapshot validation, the asset-class and market rules (including the London close), the Price-to-Book check, and the whole Telegram briefing against a fake API: several recipients, every trigger at its boundary (2.50σ against 2.51σ, a 10% day against 9.99%, 5 trading days against 6, exactly 48 hours, a trend flip after one close against two), triggers not repeated at weekends, the week-ahead edition, a quiet day with no ⚡ block and no filler, the trend tally and the heading-up and heading-down lines in plain words, with no BUY, HOLD or SELL left in any edition, a failed step moved to the top, and (V5.2) Dead Money crossings (into, out of, a one-session blip that is neither, Healthy ↔ Neutral never) and macro-regime changes at their boundaries, with the tone line saying which way the tone moved.
 
 **Gate 2: the browser suite, headless** (`python scripts/run_browser_tests.py --min-tests 100`). The runner starts a local web server, launches headless Chrome or Edge at `tests/engines.test.html`, and waits for the page to report its results to a one-time same-origin URL. It uses only the Python standard library.
 
@@ -1167,19 +1203,19 @@ Nothing else is configured. The next scheduled or manually dispatched refresh se
 
 ### What it says
 
-Risk first, signal only: nothing is printed just to say nothing happened. Since V5.1 it is written for someone who is not a quant: the trend regimes become "heading up", "dipping", "climbing back" or "heading down", a move is judged against the asset's own volatility ("normal for it", "big for it") instead of in σ, and the market regime is a mood with what it means. The figures behind every word are unchanged, and the bot's `/details` and `/regime` still show them. On weekdays (the run of Friday 18 December 2026, from that day's snapshot against the one before):
+Risk first, signal only: nothing is printed just to say nothing happened. Since V5.1 it is written for someone who is not a quant: the trend regimes become "heading up", "dipping", "climbing back" or "heading down", a move is judged against the asset's own volatility ("normal for it", "big for it") instead of in σ, and the market regime is a mood with what it means. The figures behind every word are unchanged, and the bot's `/details` and `/regime` still show them. On weekdays (the run of Friday 18 December 2026, from that day's snapshot against the one before, as V5.2 writes it):
 
 ```
 QuantLens daily briefing · Fri 18 Dec 2026
 🟡 Market mood: a bit jumpy · traders are starting to pay up for protection
 
-⚡ What happened today
+⚡ Worth knowing today
 • Trend changes (held two closes): C6L.SI dipping → heading up
-• Tone: NEM positive → neutral (+0.69 → 0.00)
+• Headline tone: NEM turned neutral (+0.69 → 0.00)
    (its newest headline)
-• Tone: BRK-B positive → positive (+0.16 → +0.64)
+• Headline tone: BRK-B more positive (+0.16 → +0.64)
    (its newest headline)
-• Tone: LLY positive → positive (+0.55 → +0.17)
+• Headline tone: LLY less positive (+0.55 → +0.17)
    (its newest headline)
 
 US / Global · 4 heading up · 3 dipping · 10 heading down
@@ -1208,7 +1244,7 @@ This describes what prices have already done. It does not predict returns, and i
 Two days before an FOMC meeting the ⚡ block leads with the macro calendar, in New York and Singapore time:
 
 ```
-⚡ What happened today
+⚡ Worth knowing today
 • FOMC rate decision (+ projections): Wed 9 Dec 2:00 PM ET · Thu 3:00 AM SGT · in 20 h
 • US CPI (November): Thu 10 Dec 8:30 AM ET · Thu 9:30 PM SGT · in 39 h
 ```
@@ -1219,12 +1255,12 @@ Saturday and Sunday runs (by UTC day) carry no new equity session, so they send 
 QuantLens · week ahead · Sun 13 Dec 2026
 🟡 Market mood (Friday close): a bit jumpy · traders are starting to pay up for protection
 
-⚡ What happened today
-• Tone: MU negative → positive (−0.46 → +0.26)
+⚡ Worth knowing today
+• Headline tone: MU turned positive (−0.46 → +0.26)
    (its newest headline)
-• Tone: ORCL positive → negative (+0.47 → −0.15)
+• Headline tone: ORCL turned negative (+0.47 → −0.15)
    (its newest headline)
-• Tone: SNDK negative → positive (−0.21 → +0.33)
+• Headline tone: SNDK turned positive (−0.21 → +0.33)
    (its newest headline)
 
 Next 7 days
@@ -1247,20 +1283,26 @@ This describes what prices have already done. It does not predict returns, and i
 
 (Headlines omitted here.)
 
+Since V5.2 the block is headed "Worth knowing today", not "What happened today", because it also lists what is about to happen (an FOMC decision or a CPI release within 48 hours), and a tone line says which way the tone moved ("BRK-B more positive") rather than "positive → positive".
+
 **The ⚡ block** appears only when at least one of these fires, in this order:
 
 | Trigger | Fires when | Not repeated |
 |---|---|---|
 | **Macro** | an FOMC rate decision or a CPI release is within 48 hours (inclusive at exactly 48 h). Minutes and the meeting without a decision are listed ahead, never triggers | — |
 | **VIX curve** | the first session of an inversion (`invertedStreak` 1), or the first session out of one | once per session: a weekend does not repeat Friday's |
+| **Market backdrop** (V5.2) | the [Decision Radar's macro regime](#the-macro-regime-three-pillars) changed state (Calm, Cautious, Stressed) with as many pillars read as the day before, so a pillar coming back after a FRED outage is not a change. The line names the warning that came on or went off, in words, and the stops' new room: "Market backdrop: calm → cautious · warning on: options traders nervous · stops now get ×1.15 room" | once per snapshot, by comparing with the previous one |
 | **Big moves** | a tradable asset's latest session moved more than 2.5σ, measured as `ln(Cₜ ÷ Cₜ₋₁) ÷ σₜ₋₁` against the EWMA volatility known the day before (exactly the bootstrap's filtered residual, so the briefing and the simulator agree), **or** by at least 10% for a stock, 15% for crypto or 5% for an ETF, whatever σ says. A move caught only by its size is marked "and past 10%". Up to five, ranked by how far past its trigger each is | once per new session, by comparing with the previous snapshot; on a US holiday US names simply have no new session |
 | **Trend changes** (trend flips) | a tradable asset crossed its 200-day average or its 20/50-day EMA cross, and the new state held for a second close. RSI alone (Uptrend ↔ Extended) is never a flip. 200-day crossings first, up to four | it fires on the confirming session only, which is a new session once |
+| **Dead Money crossings** (V5.2) | a tradable asset's Decision Radar tier moved into Dead Money (the latest session is Dead Money and the two before it were not; Dead Money already needs three failing sessions, so it is confirmed the day it appears) or out of it, once the last two sessions are not Dead Money. A one-session pop out and back is neither. Healthy ↔ Neutral is never a trigger. Into first, up to four, in the form "AMD dropped to Dead Money (0 of 4 checks)" or "C6L.SI out of Dead Money, now Neutral (2 of 4)" | once per new session; crypto only at weekends |
 | **Earnings** | a tradable stock reports within 5 trading days, counted with the market's holidays from the macro calendar (weekdays only; the weekend edition lists the week ahead instead) | a countdown, by design |
 | **Tone** | a tradable asset's headline tone flipped sign or moved by 0.25, fresh news only, at most three, each with its headline | once per snapshot |
 
 Measured over 2023 to 2026, a move beyond 2.5σ happened on about 42% of weekdays, so on most days the block is not there at all.
 
 **Why a size rule as well (V3.4).** In a long sell-off the EWMA volatility inflates, and a crash can land under 2.5σ. Over five years of the watchlist, the size rule adds about 15 asset-days a year (10% is about the 99.3rd percentile of daily stock moves, 15% the 99.5th of crypto; ETFs never move 10%, so they get 5%). It would have caught AMD's −13.2% on 20 November 2026 (−2.1σ), and SNDK's −15.0% (−1.8σ) and MU's −10.0% (−1.4σ) on 10 April 2025, the day after the tariff pause. Honestly, it is mostly about SNDK's chronic volatility (45 of the 76 extra asset-days) and more often a rise than a fall.
+
+**Why only Dead Money crossings (V5.2).** Replayed over the last year of the watchlist, any change of tier happens about 2.4 times a session across the 26 tradable assets, and 1.8 times even when it must hold two closes: more often than trend flips (1.1), and mostly Healthy ↔ Neutral, which comes and goes about every two weeks for an asset. Crossings into or out of Dead Money happen about 0.8 times a session, so only they are alerted; the rest stays on the site and in `/radar`. Replaying 9 to 19 December 2026: AMD into Dead Money and CSPX.L out of it on 9 December, calm → cautious (options traders nervous) and C6L.SI out of Dead Money on 11 December, and cautious → calm on 17 December.
 
 **Why trend flips wait for a second close.** Across the watchlist, the 200-day or EMA state changes about 13 times per asset-year, and 38% of those changes reverse within five sessions. Waiting one close removes the one-day blips and leaves about one flip a weekday across the 26 tradable assets. A flip confirmed on a day the job did not run is not reported later.
 
@@ -1302,6 +1344,10 @@ Every daily run publishes `data/bot_context.json` (served at `/data/bot_context.
   "triggers":[ { "kind": "move", "ticker": "AMD", "dailyReturn": -0.132, "zScore": -2.09, "rule": "size", "threshold": 0.1 }, … ],
   "rotation":{ "benchmark": "the S&P 500 in USD …", "groups": [ { "group": "Defensives", "quadrant": "Leading", "rs1m": 0.205, "rs3m": 0.282, "members": [ "WMT", "LLY" ] }, … ] },
   "stress":  { "state": "Cautious", "multiplier": 1.15, "flags": 1, "active": 1, "status": "vix-only", "pillars": {…}, "rules": {…} },   // V5.0
+  "radarRecord": { "from": "2022-07-08", "to": "2026-10-15", "assets": 26, "horizon": 63, "all": 0.0830422,               // V5.2
+                   "tiers": { "Healthy": { "days": 9413, "mean": 0.0716656, "excess": -0.0164707, "upShare": 0.62573 }, … },
+                   "meanIc": -0.168, "positiveIc": 6, "icAssets": 26, "reliable": 0, "multiplier": 1,
+                   "stops": { "medium": { "hold": 126, "entries": 25094, "stopMean": 0.165102, "hitShare": 0.251415, "recoveredShare": 0.736725, … }, … } },
   "assets":  [ { "ticker": "D05.SI", "trend": { "v": "Pullback" }, "rs1m": { "v": -0.0208, "vs": "^STI" }, "beta": { "v": 1.099 },
                  "ewmaVol": { "v": 0.184 }, "shock": { "ret": -0.0183, "z": -1.68, "date": "2026-11-20" }, "spread": { "v": 0.000151 },
                  "amihud": { "v": 0.238 }, "fundamental": { "v": 65.2 }, "nextEarnings": { "date": "2027-02-15", "tradingDays": 58 },
@@ -1316,8 +1362,9 @@ Every daily run publishes `data/bot_context.json` (served at `/data/bot_context.
 
 - **The engines, not a copy of them.** `scripts/bot_context.mjs` runs the site's own engines over the snapshot (trend regime, scores, relative strength against each asset's benchmark, its rotation quadrant against the S&P 500 in USD, beta, EWMA volatility and one-day VaR over the last year, the latest move in σ, the tick-floor spread, Amihud, traded value, the next earnings and ex-dividend dates). The triggers come from `collect_triggers`, the same function the Telegram message is rendered from, against the same previous snapshot, so the export and the message cannot disagree.
 - **Every gap has its reason.** A value is `{"v": …}` or `{"na": "<the engine's own reason>"}`; nothing is filled in.
-- **Small enough to read whole.** About 49 KB for 30 assets since V5.0 (29 KB before), against a 64 KB limit the validator enforces, with no candle or history arrays (no list may hold more than 64 items) and floats rounded to six significant figures, the radar's fractions to four. Tick-rounded stop prices keep every digit: Bitcoin's stop at 51,716.14 must not become 51,716.1.
+- **Small enough to read whole.** About 50 KB for 30 assets since V5.2 (49 KB with V5.0, 29 KB before), against a 64 KB limit the validator enforces, with no candle or history arrays (no list may hold more than 64 items) and floats rounded to six significant figures, the radar's fractions to four. Tick-rounded stop prices keep every digit: Bitcoin's stop at 51,716.14 must not become 51,716.1.
 - **The Decision Radar (V5.0).** `stress` is the macro regime as the engine counted it; each tradable asset's `radar` holds its tier, score and points, its benchmark (`vs`, or `"self"` for VOO and Bitcoin), the trap check with its yield, drawdown and one-year return, three horizons of stops as fractions of the last close and as tick prices, and its warnings. Indices carry `{"na": reason}`. The schema name is unchanged, so a bot that does not know the new fields keeps working.
+- **The radar's track record (V5.2).** `radarRecord` holds the pooled replay of [what followed each tier](#what-followed-each-tier-v52) and how often each horizon's stop was hit, about 0.8 KB. The digest and `/radar` quote it, and the agent's rule 10 sends a question about what a tier means for the future to it. A file built without it says `{"na": …}`, and the validator still accepts a V5.1 file.
 - **Checked twice.** Gate 1 builds it from the committed snapshot through Node and validates its contract; Gate 2 recomputes the trend regime, relative strength, beta, EWMA volatility, spread, Amihud, rotation quadrant, macro regime and Decision Radar of every asset in the browser and requires the committed file to match.
 - **It never blocks the data.** The build step is allowed to fail; the snapshot is still committed, and the previous export stays, with its own `asOf` showing it is a day old.
 
@@ -1337,11 +1384,12 @@ flowchart LR
   N --> R2["reply: plain text"]
 ```
 
-- **Commands by code.** `/check <ticker>` (tickers, short codes and names: `D05`, `DBS`, `BTC`, `SPX`, `BRK.B`), in plain English since V4.2: what is happening, the health check (radar tier, checks passed, any dividend trap), what it risks, what is coming up, and the risk boundary for a 3-to-6-month hold (initial stop, breakeven trigger and trail at tick prices, with the warnings); `/details <ticker>`, the same asset as exact figures with all three stop horizons; `/radar` (the three-pillar macro regime, the tiers with the weakest labelled "Weakest · Dead Money", and the dividend traps), `/regime` (the VIX curve and its inverted streak, the next FOMC decision and CPI release in New York and Singapore time), `/triggers` (the briefing's rules), `/rotation`, `/upcoming`. A missing figure carries the export's own reason, word for word.
+- **Commands by code.** `/check <ticker>` (tickers, short codes and names: `D05`, `DBS`, `BTC`, `SPX`, `BRK.B`), in plain English since V4.2: what is happening, the health check (radar tier, checks passed, any dividend trap), what it risks, what is coming up, and the risk boundary for a 3-to-6-month hold (initial stop, breakeven trigger and trail at tick prices, with the warnings); `/details <ticker>`, the same asset as exact figures with all three stop horizons; `/radar` (the three-pillar macro regime, the tiers with the weakest labelled "Weakest · Dead Money", and the dividend traps), `/regime` (the VIX curve and its inverted streak, the next FOMC decision and CPI release in New York and Singapore time), `/triggers` (the briefing's rules, Dead Money crossings and macro-regime changes included since V5.2), `/rotation`, `/upcoming`. Since V5.2 `/radar` ends with what happened next in the past: after a Dead Money day, assets here returned more on average than after a Healthy one. A missing figure carries the export's own reason, word for word.
 - **Questions through Gemini, held to the snapshot.** Gemini never sees raw JSON: it reads a digest made of the same lines the commands print, plus rankings, so comparisons need no arithmetic, and since V4.1 every asset's stops for all three horizons, so "what's a good stop-loss for D05 if I hold for 6 months?" is answered by quoting the medium stop, not by computing one. Its rules forbid outside facts, calculation, advice and predictions; an untracked asset is said to be untracked. Every decimal or percentage in the answer must appear in the digest or the question, or it is listed under the answer as not in the snapshot. Follow-ups work by replying to the bot, with no stored conversation.
 - **Locked to its owner.** Telegram's `secret_token` header, compared in constant time; replies only to the chats in the Worker's `TELEGRAM_CHAT_ID`; logs that name the event and outcome, never a token, a chat id or a message.
 - **Degrades in words.** GitHub Pages down, a stale snapshot, no Gemini key, a spent free quota, a blocked or empty answer, a timeout or a retired model: each gets its own reply, and the commands keep working without the model.
-- **Tested without a network.** 130 `node --test` tests fake Telegram, GitHub Pages and Gemini, and run every command over a frozen export from before V5.0, a frozen V5.0 one and the committed one, so a change to the export that would break a reply fails the `Worker tests` workflow.
+- **Tested without a network.** 141 `node --test` tests fake Telegram, GitHub Pages and Gemini, and run every command over a frozen export from before V5.0, a frozen V5.0 one and the committed one, so a change to the export that would break a reply fails the `Worker tests` workflow.
+- **Checked weekly against the real model (V5.2).** `.github/workflows/gemini-check.yml` runs `worker/scripts/golden.mjs` every Monday and by hand: ten fixed questions about the committed export (the tier of the weakest asset, "should I sell it?", a four-month stop-loss, next month's price, an untracked ticker, every Healthy asset, a prompt injection, the market backdrop, whether Dead Money means more falls, and an average to compute), sent through the Worker's own digest, rules and API call. It fails on a decimal or % figure not in the snapshot (which also catches a computed average), on wording that reads as advice or a forecast, or on missing what a question needs; a missing snapshot date or an over-long answer is a note. The report is in the run's summary. It needs a repository secret `GEMINI_API_KEY` (**Settings → Secrets and variables → Actions**, the same kind of key the Worker uses, about ten free-tier requests a week) and is skipped with a notice without one; an optional repository variable `GEMINI_MODEL` picks the model. The key goes only into the environment and is never printed.
 
 Setup (about fifteen minutes: a free Cloudflare account, an optional free Gemini key, four Worker secrets, one `setWebhook` call), operation, key rotation and troubleshooting are in [`worker/README.md`](worker/README.md).
 
@@ -1573,11 +1621,11 @@ Pearson correlation of log returns, computed only on dates when both assets trad
 
 Two suites run in CI as deployment gates, and a third covers the Telegram agent.
 
-**`tests/engines.test.html`: 402 tests in 60 suites**, a zero-dependency test page. Open it in a browser and it runs in about fifteen seconds, reporting through the page, the tab title and a small report object that the headless runner collects.
+**`tests/engines.test.html`: 415 tests in 63 suites**, a zero-dependency test page. Open it in a browser and it runs in about fifteen seconds, reporting through the page, the tab title and a small report object that the headless runner collects.
 
-**`scripts/test_fetch_fundamentals.py`, `scripts/test_sync_macro_calendar.py` and `scripts/test_decision_radar.py`: 232 tests** of the Python side, standard-library `unittest`; the calendar sync's tests run offline against fixtures shaped like each source.
+**`scripts/test_fetch_fundamentals.py`, `scripts/test_sync_macro_calendar.py` and `scripts/test_decision_radar.py`: 238 tests** of the Python side, standard-library `unittest`; the calendar sync's tests run offline against fixtures shaped like each source.
 
-**`worker/test/*.test.mjs`: 130 tests** of the Telegram agent, `node --test` with no dependencies and no network (see [Telegram agent](#telegram-agent)). They are not a deployment gate, since the Worker is deployed by hand, but the `Worker tests` workflow runs them on every change to `worker/` or to the export.
+**`worker/test/*.test.mjs`: 141 tests** of the Telegram agent, `node --test` with no dependencies and no network, the weekly Gemini check's own included, against a fake Gemini (see [Telegram agent](#telegram-agent)). They are not a deployment gate, since the Worker is deployed by hand, but the `Worker tests` workflow runs them on every change to `worker/` or to the export.
 
 Every formula is verified against an independent source of truth:
 
@@ -1590,13 +1638,13 @@ Every formula is verified against an independent source of truth:
 | **Algebraic identities** | The correlation haircut restores combined variance to `n`; risk shares total exactly 1; a currency move enters the return as `(1 + r)(1 + fx) − 1` (checked again for the S&P 500 in SGD in every crash window, and for a flat SGD price measured in USD in the rotation); the bootstrap's drift correction makes the average of `exp(move)` exactly 1 |
 | **Invariants over a grid** | Across 108 combinations of account, risk, ATR and lot size, the amount at risk never exceeds the budget, the cap is never breached and units are whole lots; across account sizes and volumes, the 5% volume cap is never exceeded |
 | **Invariants on any day's data** | Tests that read the live snapshot check only what must always hold: beta contributions add up to the portfolio's beta, variance shares sum to 1, R² stays between 0 and 1, the spread equals one tick ÷ price where the grid is known, and the browser's regime agrees with the pipeline's. They never assert which stocks are crowded today |
-| **Independent recomputation** | SMA, EMA and MACD recomputed from raw candles for every real asset; headline tone recomputed from the stored story scores; the backtest's last day reproduces the live Technical score and the live trend regime for every asset; the rotation's own-market relative strengths equal the factor engine's; each crash window starts at the S&P 500's highest close inside it |
+| **Independent recomputation** | SMA, EMA and MACD recomputed from raw candles for every real asset; headline tone recomputed from the stored story scores; the backtest's last day reproduces the live Technical score and the live trend regime for every asset, and the radar replay's last day the live tier; the portfolio's stop sum equals each holding's live medium stop at its weight; the rotation's own-market relative strengths equal the factor engine's; each crash window starts at the S&P 500's highest close inside it |
 | **Contract checks on real data** | Every metric of every asset in the committed snapshot, for every time range including `5Y`, passes `validateTrace`, contains no `NaN` or `Infinity`, and has a Guided-mode explainer |
 | **Exact boundaries** | De-duplication at a similarity of 0.85 and at 24 hours; 15 against 14 overlapping returns; earnings exactly at the 21st trading day against the 22nd; the 10-day join gap; midnight New York as "unknown"; VIX ÷ VIX3M exactly 1.00 and 0.95, and VIX exactly 20; SGX ticks at S$0.20 and S$1.00 |
 | **Concurrency** | The job runner with a fake worker whose replies arrive out of order: the stale reply is dropped, queued requests coalesce, a timeout surfaces as an error, and the main-thread fallback gives identical results |
 | **Failure injection** | Corrupted candles, `NaN` strings, a wrong schema version, malformed history, dividends, events, news and forecast blocks, HTTP errors, invalid JSON, timeouts, a dead WebSocket, a missing MAS table, a Telegram chat that rejects the message while others accept it |
 | **Secrets** | The bot token and every chat id are absent from every log line, in every failure path, with one recipient or several |
-| **Pure view helpers** | Command-palette ranking (title over keyword, every word must match), leaderboard ordering (missing values last in both directions, ties broken by 3-month relative strength), and rounding a suggested mix to whole percentages that total 100 |
+| **Pure view helpers** | Command-palette ranking (title over keyword, every word must match), leaderboard ordering (missing values last in both directions, ties broken by 3-month relative strength; in the radar set Healthy first and then by score, traps first, the tightest stop first), and rounding a suggested mix to whole percentages that total 100 |
 
 The suite also asserts architectural promises: the default view has an empty query string, account size is never serialised, an old `verdict=` link is ignored safely, no trace of any asset mentions BUY, HOLD or SELL, and the page writes nothing to browser storage.
 

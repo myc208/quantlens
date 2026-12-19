@@ -76,7 +76,7 @@ export function mountRotationView(root, app) {
   }
 
   function visibleTickers(state, analysis) {
-    const shown = filterAssets(state.snapshot.assets, state.filters, app.trends()).map((asset) => asset.ticker);
+    const shown = filterAssets(state.snapshot.assets, state.filters, app.trends(), app.tiers()).map((asset) => asset.ticker);
     return new Set(shown.filter((ticker) => analysis.byTicker[ticker]));
   }
 
