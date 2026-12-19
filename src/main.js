@@ -66,6 +66,8 @@ import { mountRiskSandboxModal } from './ui/riskSandboxModal.js';
 import { mountCommandPalette } from './ui/commandPalette.js';
 import { mountRegimeBanner } from './ui/regimeBanner.js';
 import { mountAlertStrip } from './ui/alertStrip.js';
+import { mountSinceStrip } from './ui/sinceStrip.js';
+import { mountNewsView } from './ui/newsView.js';
 
 /* ------------------------------------------------------------------ */
 /* Store and URL state                                                 */
@@ -856,10 +858,12 @@ const elements = {
   status: document.getElementById('app-status'),
   regimeBanner: document.getElementById('regime-banner'),
   alertStrip: document.getElementById('alert-strip'),
+  sinceStrip: document.getElementById('since-strip'),
   matrix: document.getElementById('comparison-matrix'),
   leaderboard: document.getElementById('leaderboard'),
   portfolio: document.getElementById('portfolio'),
   rotation: document.getElementById('rotation'),
+  news: document.getElementById('news'),
   drawer: document.getElementById('derivation-drawer'),
   scrim: document.getElementById('drawer-scrim'),
   sandbox: document.getElementById('risk-sandbox'),
@@ -872,8 +876,9 @@ const viewPanels = Object.freeze({
   leaderboard: elements.leaderboard,
   portfolio: elements.portfolio,
   rotation: elements.rotation,
+  news: elements.news,
 });
-const VIEW_TITLES = Object.freeze({ leaderboard: 'Leaderboard', portfolio: 'Portfolio', rotation: 'Rotation' });
+const VIEW_TITLES = Object.freeze({ leaderboard: 'Leaderboard', portfolio: 'Portfolio', rotation: 'Rotation', news: 'News' });
 
 let lastError = null;
 
@@ -953,12 +958,14 @@ store.subscribe((next, previous) => {
 mountTelemetryBar(elements.telemetry, app);
 mountRegimeBanner(elements.regimeBanner, app);
 mountAlertStrip(elements.alertStrip, app);
+mountSinceStrip(elements.sinceStrip, app);
 mountAppTabs(elements.tabs, app);
 mountScreenerPanel(elements.screener, app);
 mountComparisonMatrix(elements.matrix, app);
 mountLeaderboardView(elements.leaderboard, app);
 mountPortfolioSandbox(elements.portfolio, app);
 mountRotationView(elements.rotation, app);
+mountNewsView(elements.news, app);
 mountDerivationDrawer(elements.drawer, app, elements.scrim);
 mountRiskSandboxModal(elements.sandbox, app);
 const palette = mountCommandPalette(elements.palette, app);

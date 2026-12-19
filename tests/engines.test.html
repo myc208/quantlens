@@ -205,6 +205,8 @@
     import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
     import { roundAllocation } from '../src/ui/portfolioSandbox.js';
     import * as alertStrip from '../src/ui/alertStrip.js';
+    import * as sinceStrip from '../src/ui/sinceStrip.js';
+    import * as newsView from '../src/ui/newsView.js';
 
     /* ================================================================== */
     /* A minimal test harness: suite(), test(), expect(), skip()           */
@@ -5158,6 +5160,133 @@
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(shown.hidden).toBeFalse();
         expect(shown.querySelectorAll('.alert-strip__list li').length).toBe(2);
+      });
+    });
+
+    suite('since the snapshot before: the briefing\'s triggers above every view (V6.0)', () => {
+      const H = { esc: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]) };
+      const CONTEXT = { schema: 'quantlens.bot_context/1', asOf: '2026-12-19T01:31:54Z', triggers: [
+        { kind: 'tone', ticker: 'BTC-USD', from: 'positive', to: 'negative', before: 0.1204, after: -0.4032, headline: 'Bitcoin <b>slides</b>' },
+        { kind: 'move', ticker: 'AMD', dailyReturn: 0.1234, zScore: 3.06, threshold: 0.1, rule: 'both' },
+        { kind: 'move', ticker: 'BTC-USD', dailyReturn: -0.156, zScore: null, threshold: 0.15, rule: 'size' },
+        { kind: 'stress', from: 'Calm', to: 'Cautious', multiplier: 1.15, previousMultiplier: 1, raised: ['credit'], cleared: [] },
+        { kind: 'flip', ticker: 'MU', from: 'Downtrend', to: 'Pullback' },
+        { kind: 'tier', ticker: 'TSLA', from: 'Neutral', to: 'Dead Money', direction: 'into', score: 1 },
+        { kind: 'reaction', ticker: 'ORCL', move: 0.112, typical: 0.059, ratio: 1.9, count: 12 },
+        { kind: 'earnings', ticker: 'MU', date: '2026-12-22', tradingDays: 1, timing: 'amc', typicalMove: 0.071, worstMove: -0.18 },
+        { kind: 'alert', type: 'shock', ticker: '^GSPC', name: 'S&P 500', severity: 'critical', move: -0.052, vix: false },
+        { kind: 'vix', change: 'uninverted', state: 'Contango', vix: 18.2, vix3m: 19.9, priorStreak: 3 },
+        { kind: 'mystery', ticker: 'X' },
+      ] };
+      test('the records become the briefing\'s lines, in its order, with counts', () => {
+        const groups = sinceStrip.sinceGroups(CONTEXT);
+        expect(groups.map((group) => group.kind)).toEqual(['vix', 'stress', 'alert', 'move', 'reaction', 'flip', 'tier', 'earnings', 'tone']);
+        const lines = Object.fromEntries(groups.map((group) => [group.kind, group.lines]));
+        expect(lines.move).toEqual(['AMD +12.3% (+3.1σ)', 'BTC-USD −15.6% (σ not known, beyond 15%)']);
+        expect(lines.stress).toEqual(['Calm ×1.00 → Cautious ×1.15 (newly flagged: credit)']);
+        expect(lines.vix).toEqual(['No longer inverted: Contango after 3 inverted sessions (VIX 18.2, VIX3M 19.9)']);
+        expect(lines.alert).toEqual(['🚨 S&P 500 −5.2% on the day']);
+        expect(lines.reaction).toEqual(['ORCL +11.2% (1.9× its typical ±5.9%)']);
+        expect(lines.tier).toEqual(['TSLA Neutral → Dead Money (score 1)']);
+        expect(lines.earnings).toEqual(['MU ~Tue 22 Dec, after the close (1 trading day) · typical move ±7.1%, worst −18.0%']);
+        expect(lines.tone).toEqual(['BTC-USD turned negative (+0.12 → −0.40): “Bitcoin <b>slides</b>”']);
+        expect(sinceStrip.sinceSummary(groups)).toBe('1 VIX curve change · 1 regime change · 1 alert · 2 big moves · 1 earnings reaction · 1 trend flip · 1 Dead Money crossing · 1 earnings release · 1 tone shift');
+        expect(sinceStrip.sinceGroups({ schema: 'other', triggers: [] })).toBeNull();
+      });
+      test('a quiet day says so, the headline is escaped, and an unreadable file hides the strip', async () => {
+        const html = sinceStrip.sinceStripHtml(CONTEXT, H);
+        expect(html.includes('<b>')).toBeFalse();
+        expect(html.includes('&lt;b&gt;slides&lt;/b&gt;')).toBeTrue();
+        expect(html.includes('<details class="since-strip__details">')).toBeTrue();
+        const quiet = sinceStrip.sinceStripHtml({ ...CONTEXT, triggers: [] }, H);
+        expect(quiet.includes('a quiet day')).toBeTrue();
+        expect(quiet.includes('<details')).toBeFalse();
+        expect(sinceStrip.sinceStripHtml(null, H)).toBe('');
+        const root = document.createElement('div');
+        root.hidden = true;
+        sinceStrip.mountSinceStrip(root, { h: H }, { fetchImpl: async () => { throw new TypeError('offline'); }, location: new URL('http://localhost/') });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(root.hidden).toBeTrue();
+      });
+      test('the committed bot context renders', async () => {
+        const committed = await (await fetch('../data/bot_context.json', { cache: 'reload' })).json();
+        const groups = sinceStrip.sinceGroups(committed);
+        expect(Array.isArray(groups)).toBeTrue();
+        const known = new Set(['macro', 'vix', 'stress', 'alert', 'move', 'reaction', 'flip', 'tier', 'earnings', 'tone']);
+        const counted = groups.reduce((sum, group) => sum + group.lines.length, 0);
+        expect(counted).toBe(committed.triggers.filter((trigger) => known.has(trigger.kind)).length);
+        const root = document.createElement('div');
+        sinceStrip.mountSinceStrip(root, { h: H }, { fetchImpl: async () => ({ ok: true, json: async () => committed }), location: new URL('http://localhost/') });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(root.hidden).toBeFalse();
+      });
+    });
+
+    suite('news tab: the watchlist\'s stories with links and alert flags (V6.0)', () => {
+      const NOW = new Date('2026-12-19T10:00:00Z');
+      const H = { esc: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]) };
+      const story = (title, at, extra = {}) => ({ title, link: 'https://www.reuters.com/x', outlet: 'Reuters', publishedAt: at, copies: 1, tone: 0, named: true, flag: null, ...extra });
+      const DOC = { schema: 'quantlens.news/1', asOf: '2026-12-19T09:05:00Z', assets: [
+        { ticker: 'WMT', name: 'Walmart', related: false, status: 'fresh', note: null, stories: [story('Walmart opens stores', '2026-12-19T09:30:00Z')] },
+        { ticker: 'MU', name: 'Micron', related: false, status: 'fresh', note: null, stories: [
+          story('Micron faces probe', '2026-12-19T05:00:00Z', { flag: { type: 'probe', label: 'Regulatory probe', status: 'watching', severity: null, waitingFor: 'a market move' } })] },
+        { ticker: 'AMD', name: 'AMD', related: false, status: 'fresh', note: null, stories: [
+          story('Chips slide <img src=x onerror=alert(1)>', '2026-12-19T08:00:00Z', { link: 'javascript:alert(1)', named: false, tone: -0.31, copies: 3 }),
+          story('AMD cuts guidance', '2026-12-18T22:00:00Z', { flag: { type: 'guidance', label: 'Guidance cut', status: 'alert', severity: 'critical', waitingFor: null } }),
+          { title: '', publishedAt: '2026-12-19T00:00:00Z' }, { title: 'no date', publishedAt: 'yesterday' }] },
+        { ticker: 'NVDA', name: 'Nvidia', related: true, status: 'unavailable', note: 'The feed did not answer.', stories: [] },
+      ] };
+      test('news.json is read from the live branch on GitHub Pages only, and checked', async () => {
+        expect(newsView.newsSources(new URL('https://someone.github.io/quantlens/?view=news'))).toEqual(['https://raw.githubusercontent.com/someone/quantlens/live/news.json']);
+        expect(newsView.newsSources(new URL('http://localhost:8123/'))).toEqual([]);
+        expect(newsView.newsProblem(DOC)).toBeNull();
+        expect(newsView.newsProblem({ ...DOC, schema: 'x' })).toBe('schema "x"');
+        expect(newsView.newsProblem({ ...DOC, assets: [{ ticker: 'A' }] })).toBe('no assets');
+        expect(await newsView.loadNews(['bad', 'good'], async (url) => ({ ok: true, json: async () => (url === 'bad' ? { schema: 'x' } : DOC) }))).toBe(DOC);
+        expect(await newsView.loadNews([], async () => ({ ok: true, json: async () => DOC }))).toBeNull();
+      });
+      test('assets with an alert come first, then watching, then the newest story; malformed stories are dropped', () => {
+        const rows = newsView.orderRows(newsView.hourlyRows(DOC));
+        expect(rows.map((row) => row.ticker)).toEqual(['AMD', 'MU', 'WMT', 'NVDA']);
+        expect(rows[0].stories.map((item) => item.title)).toEqual(['Chips slide <img src=x onerror=alert(1)>', 'AMD cuts guidance']);
+        expect(rows[0].stories[0].link).toBeNull();
+        expect(newsView.flagBadge(rows[0].stories[1].flag)).toEqual(['badge--risky', '🚨 Alert sent: guidance cut']);
+        expect(newsView.flagBadge(rows[1].stories[0].flag)).toEqual(['badge--caution', '⚑ Watching: regulatory probe, not an alert yet (needs a market move)']);
+        expect(newsView.flagBadge({ status: 'dismissed', label: 'Fraud' })).toEqual(['badge--na', 'Flagged as fraud, stopped by the second check']);
+        expect(newsView.flagBadge(null)).toBeNull();
+      });
+      test('a card escapes headlines, keeps https links only, and flagged-only keeps just the flags', () => {
+        const [amd, mu, , nvda] = newsView.orderRows(newsView.hourlyRows(DOC));
+        const html = newsView.assetCardHtml(amd, NOW, H);
+        expect(html.includes('<img')).toBeFalse();
+        expect(html.includes('javascript:')).toBeFalse();
+        expect(html.includes('Chips slide &lt;img src=x onerror=alert(1)&gt;')).toBeTrue();
+        expect(html.includes('href="https://www.reuters.com/x" target="_blank" rel="noopener noreferrer"')).toBeTrue();
+        expect(html.includes('Reuters · <time datetime="2026-12-19T08:00:00Z">2 h ago</time> · 3 copies · tone negative (−0.31)')).toBeTrue();
+        expect(html.includes('from its feed')).toBeTrue();
+        expect(html.includes('1 alert</span>')).toBeTrue();
+        const flagged = newsView.assetCardHtml(amd, NOW, H, { flaggedOnly: true });
+        expect(flagged.includes('Chips slide')).toBeFalse();
+        expect(flagged.includes('AMD cuts guidance')).toBeTrue();
+        expect(newsView.assetCardHtml(mu, NOW, H, { flaggedOnly: true }).includes('Micron faces probe')).toBeTrue();
+        const related = newsView.assetCardHtml(nvda, NOW, H);
+        expect(related.includes('Not on the watchlist')).toBeTrue();
+        expect(related.includes('The feed did not answer.')).toBeTrue();
+        expect(related.includes('No stories in its feed right now.')).toBeTrue();
+      });
+      test('without the hourly file, the snapshot\'s headlines are used', async () => {
+        const snapshot = snapshotService.normaliseSnapshot(await rawSnapshot());
+        const rows = newsView.snapshotRows(snapshot);
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) {
+          for (const item of row.stories) {
+            expect(item.flag).toBeNull();
+            expect(item.link === null || item.link.startsWith('https://')).toBeTrue();
+          }
+          const times = row.stories.map((item) => Date.parse(item.publishedAt));
+          expect(times.every((time, index) => index === 0 || times[index - 1] >= time)).toBeTrue();
+        }
+        expect(storeModule.VIEWS).toContain('news');
       });
     });
 
