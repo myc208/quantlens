@@ -29,7 +29,11 @@ export const ENV = Object.freeze({
   SITE_URL: 'https://pages.example.test/quantlens/',
   CONTEXT_CACHE_SECONDS: '300',
   GEMINI_MODEL: 'gemini-test-model',
+  NEWS_URL: 'https://raw.example.test/quantlens/live/news.json',
+  ALERTS_URL: 'https://raw.example.test/quantlens/main/data/alerts.json',
 });
+/** The alert log the news watch commits (V6.0): shape tests run against whatever it holds today. */
+export const COMMITTED_ALERTS = read('../../data/alerts.json');
 export const CHAT = 4815162342;
 
 export function json(body, status = 200) {
@@ -41,8 +45,9 @@ export function json(body, status = 200) {
  *   context   the summary to serve, or a function (call) => Response
  *   telegram  (call) => Response for Bot API calls; default: ok
  *   gemini    (call) => Response for generateContent; default: an error (no test should reach it)
+ *   news, alerts  (V6.0) the news watch's two files, or functions (call) => Response; default: no fake
  */
-export function fakeFetch({ context = FIXTURE, telegram, gemini } = {}) {
+export function fakeFetch({ context = FIXTURE, telegram, gemini, news = null, alerts = null } = {}) {
   const calls = [];
   const impl = async (url, init = {}) => {
     const href = String(url);
@@ -61,6 +66,8 @@ export function fakeFetch({ context = FIXTURE, telegram, gemini } = {}) {
       return telegram ? telegram(call, calls) : json({ ok: true, result: { message_id: 9000 + calls.length } });
     }
     if (href === ENV.CONTEXT_URL) return typeof context === 'function' ? context(call) : json(context);
+    if (href === ENV.NEWS_URL && news) return typeof news === 'function' ? news(call) : json(news);
+    if (href === ENV.ALERTS_URL && alerts) return typeof alerts === 'function' ? alerts(call) : json(alerts);
     if (href.startsWith('https://generativelanguage.googleapis.com/')) {
       return gemini ? gemini(call, calls) : json({ error: { code: 500, message: 'no fake Gemini in this test' } }, 500);
     }

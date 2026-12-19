@@ -204,6 +204,7 @@
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
     import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
     import { roundAllocation } from '../src/ui/portfolioSandbox.js';
+    import * as alertStrip from '../src/ui/alertStrip.js';
 
     /* ================================================================== */
     /* A minimal test harness: suite(), test(), expect(), skip()           */
@@ -3597,6 +3598,28 @@
         expect(move('2026-01-09', 'after-close')).toBeNull();                                  // the reaction has not happened yet
         expect(move('2026-01-05', 'before-open')).toBeNull();                                  // no session before it
       });
+      test('latestReaction (V6.0): the reaction on the last close, graded only against the releases before it', () => {
+        // 30 weekdays from Mon 5 Jan; before-open releases move the close of their own session.
+        const jumps = { 5: 0.04, 10: -0.06, 15: 0.02, 20: -0.08, 29: -0.15 };
+        const closes = [100];
+        for (let i = 1; i < 30; i += 1) closes.push(closes[i - 1] * (1 + (jumps[i] ?? 0)));
+        const series = weekdaySeries('2026-01-05', closes);
+        const releases = Object.keys(jumps).map((i) => ({ date: series.dates[Number(i)], timing: 'before-open' }));
+        const asset = (earnings) => ({ ...makeAsset({ ticker: 'EV' }), series, longSeries: series, events: eventsBlock({ earnings }) });
+        const latest = eventsEngine.latestReaction(asset(releases));
+        expect(latest.reactionDate).toBe(series.dates[29]);
+        expect(latest.move).toBeCloseTo(-0.15, 1e-12);
+        expect(latest.count).toBe(4);
+        expect(latest.typical).toBeCloseTo(0.05, 1e-12);                  // median of 4%, 6%, 2%, 8%: itself left out
+        expect(latest.ratio).toBeCloseTo(3, 1e-9);
+        const few = eventsEngine.latestReaction(asset(releases.slice(2)));
+        expect(few.count).toBe(2);
+        expect(few.typical).toBeNull();                                       // under four past releases: no grade
+        expect(few.ratio).toBeNull();
+        expect(eventsEngine.latestReaction(asset(releases.slice(0, 4)))).toBeNull(); // the last close reacts to nothing
+        expect(eventsEngine.latestReaction({ ...asset(releases), events: eventsBlock({ status: 'unavailable', earnings: releases }) })).toBeNull();
+        expect(eventsEngine.latestReaction(null)).toBeNull();
+      });
       test('earnings inside the sizing horizon are flagged, one more day is not', () => {
         const today = '2026-11-23'; // a Monday
         const dateAfter = (sessions) => {
@@ -4399,6 +4422,10 @@
         expect(shock.z).toBeCloseTo(filtered.residuals[filtered.residuals.length - 1], 1e-12);
         expect(shock.dailyReturn).toBeCloseTo(closes[119] / closes[118] - 1, 1e-15);
         expect(risk.latestShock(closes.slice(0, 15))).toBeNull();           // too short to seed the EWMA
+        // V6.0: sigmaNext carries the recursion one step past the last return, for the news watch's live move.
+        const lastReturn = Math.log(closes[119] / closes[118]);
+        expect(shock.sigmaNext ** 2).toBeCloseTo(0.94 * shock.sigma ** 2 + 0.06 * lastReturn ** 2, 1e-15);
+        expect(shock.sigmaNext).toBeCloseTo(Math.sqrt(risk.ewmaVariance(pm.logReturns(closes)).next), 1e-15);
         const raw = await rawSnapshot();
         const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
         for (const asset of snapshot.assets) {
@@ -5055,6 +5082,82 @@
         expect(context.radarRecord.assets).toBe(summary.assets);
         expect(context.radarRecord.tiers['Dead Money'].days).toBe(summary.tiers['Dead Money'].count);
         expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(4)), 1e-6);
+      });
+    });
+
+    suite('alert strip: the news watch\'s alerts above every view (V6.0)', () => {
+      const NOW = new Date('2026-12-19T10:00:00Z');
+      const H = { esc: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]),
+        toneMark: (tone) => `<span class="tone tone--${tone}"></span>` };
+      const news = (id, at, extra = {}) => ({ id, kind: 'news', at, severity: 'major', ticker: 'AMD', name: 'AMD', related: false, type: 'guidance',
+        label: 'Guidance cut', title: 'AMD cuts guidance', link: 'https://www.reuters.com/x', headlines: 3,
+        market: { session: '2026-12-18', move: -0.084, z: -3.1, rule: 'sigma', threshold: 0.1 }, delivery: 'sent', ...extra });
+      const LOG = { schema: 'quantlens.alerts/1', updated: '2026-12-19T09:17:00Z', notes: [], alerts: [
+        news('a', '2026-12-19T09:17:00Z'),
+        { id: 'b', kind: 'shock', at: '2026-12-18T18:17:00Z', severity: 'critical', ticker: '^GSPC', name: 'S&P 500', vix: false, move: -0.0521, price: 1, previousClose: 1, session: '2026-12-18', delivery: 'sent-plain' },
+        news('c', '2026-12-19T08:00:00Z', { delivery: 'dismissed' }),
+        news('d', '2026-12-19T07:00:00Z', { delivery: 'not-configured' }),
+        news('e', '2026-11-01T00:00:00Z'),
+        news('f', 'yesterday'),
+      ] };
+
+      test('only delivered alerts of the last 30 days are shown, newest first', () => {
+        expect(alertStrip.recentAlerts(LOG, NOW).map((alert) => alert.id)).toEqual(['a', 'b']);
+        expect(alertStrip.recentAlerts({ ...LOG, schema: 'other' }, NOW)).toEqual([]);
+        expect(alertStrip.recentAlerts(null, NOW)).toEqual([]);
+      });
+      test('the collapsed line counts the week and names the latest', () => {
+        const shown = alertStrip.recentAlerts(LOG, NOW);
+        expect(alertStrip.alertSummary(shown, NOW)).toBe('2 alerts in the last 7 days · latest: ⚠️ AMD · Guidance cut, 43 min ago');
+        expect(alertStrip.alertSummary([LOG.alerts[4]], NOW)).toBe('No alerts in the last 7 days · 1 in the last 30 · latest: ⚠️ AMD · Guidance cut, 48 days ago');
+        expect(alertStrip.alertSummary([], NOW)).toBeNull();
+        expect(alertStrip.alertHeadline(LOG.alerts[1])).toBe('Market shock: S&P 500 −5.2% on the day');
+        expect(alertStrip.alertHeadline({ kind: 'shock', vix: true, price: 46.2, name: 'VIX' })).toBe('Market shock: VIX at 46.2');
+      });
+      test('headlines are escaped, only https links are kept, and a recent critical alert turns the strip red', () => {
+        const hostile = news('x', '2026-12-19T09:00:00Z', { title: '<img src=x onerror=alert(1)> "quoted"', link: 'javascript:alert(1)' });
+        const html = alertStrip.alertStripHtml([hostile, LOG.alerts[1]], NOW, H);
+        expect(html.includes('<img')).toBeFalse();
+        expect(html.includes('javascript:')).toBeFalse();
+        expect(html.includes('&lt;img src=x onerror=alert(1)&gt; &quot;quoted&quot;')).toBeTrue();
+        expect(html.includes('banner--danger')).toBeTrue();
+        const linked = alertStrip.alertStripHtml([LOG.alerts[0]], NOW, H);
+        expect(linked.includes('href="https://www.reuters.com/x" target="_blank" rel="noopener noreferrer"')).toBeTrue();
+        expect(linked.includes('banner--warning')).toBeTrue();
+        expect(linked.includes('3 headlines · AMD −8.4% that session')).toBeTrue();
+        expect(alertStrip.alertStripHtml([], NOW, H)).toBe('');
+      });
+      test('on GitHub Pages the repository copy is read first, anywhere else the local one', () => {
+        expect(alertStrip.alertSources(new URL('https://someone.github.io/quantlens/'))).toEqual([
+          'https://raw.githubusercontent.com/someone/quantlens/main/data/alerts.json', 'https://someone.github.io/quantlens/data/alerts.json']);
+        expect(alertStrip.alertSources(new URL('http://localhost:8123/index.html'))).toEqual(['http://localhost:8123/data/alerts.json']);
+      });
+      test('a failing or invalid source falls through to the next', async () => {
+        const calls = [];
+        const fakeFetch = async (url) => {
+          calls.push(url);
+          if (url === 'one') throw new TypeError('offline');
+          if (url === 'two') return { ok: true, json: async () => ({ schema: 'wrong' }) };
+          if (url === 'three') return { ok: false, json: async () => LOG };
+          return { ok: true, json: async () => LOG };
+        };
+        expect(await alertStrip.loadAlerts(['one', 'two', 'three', 'four'], fakeFetch)).toBe(LOG);
+        expect(calls).toEqual(['one', 'two', 'three', 'four']);
+        expect(await alertStrip.loadAlerts(['one'], fakeFetch)).toBeNull();
+      });
+      test('the committed log is valid and the strip mounts hidden when it is empty', async () => {
+        const committed = await (await fetch('../data/alerts.json', { cache: 'reload' })).json();
+        expect(committed.schema).toBe(alertStrip.ALERTS_SCHEMA);
+        const root = document.createElement('div');
+        root.hidden = true;
+        alertStrip.mountAlertStrip(root, { h: H }, { fetchImpl: async () => ({ ok: true, json: async () => committed }), location: new URL('http://localhost/'), now: () => NOW });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(root.hidden).toBe(committed.alerts.length === 0);
+        const shown = document.createElement('div');
+        alertStrip.mountAlertStrip(shown, { h: H }, { fetchImpl: async () => ({ ok: true, json: async () => LOG }), location: new URL('http://localhost/'), now: () => NOW });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(shown.hidden).toBeFalse();
+        expect(shown.querySelectorAll('.alert-strip__list li').length).toBe(2);
       });
     });
 

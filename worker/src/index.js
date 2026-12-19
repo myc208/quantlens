@@ -19,6 +19,7 @@
 import { allowedChats, isAllowed, readUpdate, sendLines, sendTyping } from './telegram.js';
 import { loadContext } from './context.js';
 import { parseCommand, runCommand } from './commands.js';
+import { FEED_COMMANDS, loadFeed } from './news.js';
 import { answerQuestion } from './answer.js';
 
 /**
@@ -48,6 +49,14 @@ export async function respond(message, env, deps = {}) {
   try {
     const command = parseCommand(message.text);
     if (command) {
+      // V6.0: /news and /alerts read the news watch's own files, not the snapshot summary.
+      if (FEED_COMMANDS.has(command.name)) {
+        const feed = await loadFeed(env, command.name, { fetchImpl });
+        const lines = runCommand(command, { ok: true }, env, { feed, now: now() });
+        const outcome = await sendLines(env, chatId, lines, { fetchImpl, sleep: deps.sleep });
+        log('command', { command: command.name, data: feed.ok ? 'ok' : 'unavailable', outcome });
+        return outcome;
+      }
       const loaded = await loadContext(env, { fetchImpl, now });
       const lines = runCommand(command, loaded, env);
       const outcome = await sendLines(env, chatId, lines, { fetchImpl, sleep: deps.sleep });

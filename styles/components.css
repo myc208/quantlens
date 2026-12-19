@@ -362,6 +362,46 @@ code,
   margin-top: var(--space-1);
 }
 
+/* V6.0: the news watch's alerts of the last 30 days, collapsed to one line. */
+.alert-strip {
+  margin-bottom: var(--space-3);
+}
+
+.alert-strip .banner {
+  margin-bottom: 0;
+}
+
+.alert-strip__details {
+  min-width: 0;
+  flex: 1;
+}
+
+.alert-strip__details > summary {
+  cursor: pointer;
+  list-style-position: outside;
+}
+
+.alert-strip__list {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.alert-strip__list li + li {
+  margin-top: var(--space-1);
+}
+
+.alert-strip__evidence,
+.alert-strip__note {
+  color: var(--text-secondary);
+}
+
+.alert-strip__note {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+}
+
 .tick[data-freshness="aging"] {
   border-color: var(--status-warning);
 }

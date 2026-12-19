@@ -13,6 +13,9 @@
  *   /triggers         what fired in the snapshot (the Telegram briefing's rules), or a quiet day
  *   /rotation         which groups lead and lag the S&P 500 in USD
  *   /upcoming         the next 30 days: macro events, closures, earnings, ex-dividends
+ *   /news [TICKER]    (V6.0) the latest stories about one asset, with links, or the whole watchlist
+ *                     (news.js, from the hourly news watch's news.json)
+ *   /alerts           (V6.0) the major-news and market-shock alerts of the last 7 days (news.js)
  *
  * Two registers, one set of numbers. The default commands translate each figure through
  * plain.js into a sentence a beginner can act on; /details prints the figures themselves. Both
@@ -27,13 +30,14 @@
 import { bold, pct, fixed, sig, price, compact, longDate, dayLabel, bothClocks, clockIn, ordinal } from './format.js';
 import { resolveTicker, watchlistLines } from './tickers.js';
 import { radarLines, plainRadarLines, radarCard, horizonLines, hasRadar } from './radar.js';
+import { FEED_COMMANDS, newsLines, alertsLines } from './news.js';
 import {
   read, trendPlain, strengthPlain, betaPlain, volatilityPlain, var95Plain, liquidityPlain,
   technicalPlain, fundamentalPlain, rotationPlain, movePlain, tierPlain, pointsPlain, trapPlain,
   gapPlain, exDividendPlain, stopPlain, stopBasisPlain, regimePlain, stressPlain,
 } from './plain.js';
 
-export const COMMANDS = ['start', 'help', 'check', 'details', 'radar', 'regime', 'triggers', 'rotation', 'upcoming'];
+export const COMMANDS = ['start', 'help', 'check', 'details', 'radar', 'regime', 'triggers', 'rotation', 'upcoming', 'news', 'alerts'];
 const QUADRANTS = ['Leading', 'Weakening', 'Lagging', 'Improving'];
 const TIMING = { 'before-open': 'before the open', 'during-session': 'during the session', 'after-close': 'after the close' };
 const STATE_MARK = { normal: '🟢', elevated: '🟡', stressed: '🔴' };
@@ -77,6 +81,8 @@ export function helpLines(loaded) {
     '/triggers · what fired in the latest snapshot',
     '/rotation · which groups lead and lag the S&P 500',
     '/upcoming · the next 30 days: macro events, closures, earnings, ex-dividends',
+    '/news AMD · the latest stories about one asset, with links; /news alone for the whole watchlist',
+    '/alerts · the major-news and market-shock alerts of the last 7 days',
     '',
     'New to this? Start with /check, and reach for /details only when you want the raw numbers.',
     'Plain-English questions work too ("how is DBS trending?"). They are answered only from the snapshot; reply to an answer to ask a follow-up.',
@@ -347,6 +353,21 @@ export function tierChangeText(change) {
   return `${change.ticker} ${change.from} → ${change.to} (${score}${change.direction === 'out' ? ', held two closes' : ''})`;
 }
 
+/** "⚠️ AMD guidance cut" or "🚨 S&P 500 −5.2% on the day" (V6.0: an alert of the hourly news watch). */
+export function alertTriggerText(alert) {
+  const mark = alert.severity === 'critical' ? '🚨' : '⚠️';
+  if (alert.type === 'news') return `${mark} ${alert.ticker} ${String(alert.label ?? 'news').toLowerCase()}`;
+  if (alert.vix && typeof alert.price === 'number') return `${mark} VIX at ${fixed(alert.price, 1)}`;
+  return `${mark} ${alert.name}${typeof alert.move === 'number' ? ` ${pct(alert.move, 1, { signed: true })} on the day` : ''}`;
+}
+
+/** "MU +12.4% (2.1× its typical ±5.9%)" (V6.0: the session after an earnings release). */
+export function reactionText(reaction) {
+  const move = pct(reaction.move, 1, { signed: true });
+  if (typeof reaction.typical !== 'number' || typeof reaction.ratio !== 'number') return `${reaction.ticker} ${move} (too few past releases to compare)`;
+  return `${reaction.ticker} ${move} (${fixed(reaction.ratio, 1)}× its typical ±${pct(reaction.typical, 1)})`;
+}
+
 /** "turned positive", or "more positive" / "less positive" when the label held (V5.2). */
 export function toneChange(tone) {
   const label = tone.to ?? 'neutral';
@@ -359,7 +380,7 @@ export function triggerLines(context) {
   const triggers = context.triggers;
   const lines = [[bold(`Triggers in the snapshot of ${longDate(context.asOf)}`)]];
   if (!triggers.length) {
-    lines.push('A quiet day: no big moves, trend flips, Dead Money crossings, macro-regime or VIX curve change, FOMC or CPI within 48 hours, earnings within 5 trading days or tone shifts.');
+    lines.push('A quiet day: no alerts, big moves, earnings reactions, trend flips, Dead Money crossings, macro-regime or VIX curve change, FOMC or CPI within 48 hours, earnings within 5 trading days or tone shifts.');
     lines.push(footer(context));
     return lines;
   }
@@ -371,7 +392,9 @@ export function triggerLines(context) {
       : `• VIX curve no longer inverted: ${vix.state} after ${vix.priorStreak} inverted session${vix.priorStreak === 1 ? '' : 's'} (VIX ${fixed(vix.vix, 1)}, VIX3M ${fixed(vix.vix3m, 1)})`);
   }
   for (const change of of('stress')) lines.push(`• ${stressChangeText(change)}`);
+  if (of('alert').length) lines.push(`• Alerts sent in the 24 hours before the snapshot: ${of('alert').map(alertTriggerText).join(' · ')} (/alerts)`);
   if (of('move').length) lines.push(`• Big moves: ${of('move').map(moveText).join(' · ')}`);
+  if (of('reaction').length) lines.push(`• Earnings reactions: ${of('reaction').map(reactionText).join(' · ')}`);
   if (of('flip').length) lines.push(`• Trend flips (held two closes): ${of('flip').map((flip) => `${flip.ticker} ${flip.from} → ${flip.to}`).join(' · ')}`);
   if (of('tier').length) lines.push(`• Radar tiers: ${of('tier').map(tierChangeText).join(' · ')}`);
   for (const earnings of of('earnings')) {
@@ -550,10 +573,17 @@ export function plainUpcomingLines(context) {
  * The reply to a command, as message lines.
  * @param {{ name:string, args:string }} command
  * @param {{ ok:boolean, context?:object, problem?:string, stale?:boolean, ageHours?:number }} loaded
+ * @param {{ feed?:{ ok:boolean, doc?:object, problem?:string }, now?:Date }} [extras] for /news and
+ *   /alerts (V6.0): the file they read, loaded by index.js instead of the snapshot summary
  */
-export function runCommand(command, loaded, env = {}) {
+export function runCommand(command, loaded, env = {}, extras = {}) {
   if (command.name === 'start' || command.name === 'help') return helpLines(loaded);
   if (!COMMANDS.includes(command.name)) return [`/${command.name} isn't a command here.`, '', ...helpLines(loaded)];
+  if (FEED_COMMANDS.has(command.name)) {
+    const feed = extras.feed ?? { ok: false, problem: 'the file was not loaded' };
+    const now = extras.now ?? new Date();
+    return command.name === 'news' ? newsLines(command.args, feed, now) : alertsLines(feed, now);
+  }
   if (!loaded.ok) return unavailable(loaded);
   const { context } = loaded;
   const body = {

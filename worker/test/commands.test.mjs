@@ -158,7 +158,7 @@ test('a tone shift that keeps its label says which way it moved', () => {
 test('/triggers on a quiet day and on a busy one', () => {
   const quiet = clone(FIXTURE);
   quiet.triggers = [];
-  assert.match(plainText(reply('/triggers', quiet)), /A quiet day: no big moves, trend flips, Dead Money crossings, macro-regime or VIX curve change/);
+  assert.match(plainText(reply('/triggers', quiet)), /A quiet day: no alerts, big moves, earnings reactions, trend flips, Dead Money crossings, macro-regime or VIX curve change/);
 
   const busy = clone(FIXTURE);
   busy.triggers = [
@@ -172,13 +172,20 @@ test('/triggers on a quiet day and on a busy one', () => {
     { kind: 'tier', ticker: 'AMD', from: 'Neutral', to: 'Dead Money', direction: 'into', score: 0, date: '2026-12-09' },
     { kind: 'tier', ticker: 'CSPX.L', from: 'Dead Money', to: 'Neutral', direction: 'out', score: 2, date: '2026-12-09' },
     { kind: 'earnings', ticker: 'ORCL', date: '2026-12-14', days: 22, tradingDays: 3, timing: 'after-close', typicalMove: 0.072, worstMove: -0.135 },
+    // V6.0: an alert of the hourly news watch, a market shock, and two earnings reactions.
+    { kind: 'alert', type: 'news', id: 'news:AMD:guidance:2026-11-20T14:05:00Z', ticker: 'AMD', name: 'Advanced Micro Devices, Inc.', severity: 'major', at: '2026-11-20T15:17:00Z', label: 'Guidance cut', title: 'AMD cuts full-year guidance', link: null },
+    { kind: 'alert', type: 'shock', id: 'shock:^GSPC:critical:2026-11-20', ticker: '^GSPC', name: 'S&P 500', severity: 'critical', at: '2026-11-20T18:17:00Z', move: -0.0521, vix: false, price: 5669 },
+    { kind: 'reaction', ticker: 'MU', date: '2026-11-19', reactionDate: '2026-11-20', timing: 'after-close', move: 0.124, typical: 0.059, ratio: 2.1017, count: 19 },
+    { kind: 'reaction', ticker: 'SNDK', date: '2026-11-19', reactionDate: '2026-11-20', timing: 'after-close', move: -0.031, typical: null, ratio: null, count: 3 },
   ];
   const lines = plain(reply('/triggers', busy));
   for (const expected of [
     '• FOMC rate decision (+ projections): Wed 9 Dec 2:00 PM ET · Thu 3:00 AM SGT',
     '• VIX curve inverted, day 1: VIX 35.9 above VIX3M 30.9',
     '• VIX curve no longer inverted: elevated after 6 inverted sessions (VIX 22.1, VIX3M 23.0)',
+    '• Alerts sent in the 24 hours before the snapshot: ⚠️ AMD guidance cut · 🚨 S&P 500 −5.2% on the day (/alerts)',
     '• Big moves: BTC-USD −7.1% (−2.2σ) · SNDK +12.4% (+1.6σ, beyond 10%)',
+    '• Earnings reactions: MU +12.4% (2.1× its typical ±5.9%) · SNDK −3.1% (too few past releases to compare)',
     '• Trend flips (held two closes): TSLA Uptrend → Pullback',
     '• Macro regime: Calm ×1.00 → Cautious ×1.15 (newly flagged: volatility)',
     '• Radar tiers: AMD Neutral → Dead Money (score 0) · CSPX.L Dead Money → Neutral (score 2, held two closes)',

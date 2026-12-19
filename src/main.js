@@ -65,6 +65,7 @@ import { mountDerivationDrawer } from './ui/derivationDrawer.js';
 import { mountRiskSandboxModal } from './ui/riskSandboxModal.js';
 import { mountCommandPalette } from './ui/commandPalette.js';
 import { mountRegimeBanner } from './ui/regimeBanner.js';
+import { mountAlertStrip } from './ui/alertStrip.js';
 
 /* ------------------------------------------------------------------ */
 /* Store and URL state                                                 */
@@ -854,6 +855,7 @@ const elements = {
   workspace: document.getElementById('workspace'),
   status: document.getElementById('app-status'),
   regimeBanner: document.getElementById('regime-banner'),
+  alertStrip: document.getElementById('alert-strip'),
   matrix: document.getElementById('comparison-matrix'),
   leaderboard: document.getElementById('leaderboard'),
   portfolio: document.getElementById('portfolio'),
@@ -950,6 +952,7 @@ store.subscribe((next, previous) => {
 
 mountTelemetryBar(elements.telemetry, app);
 mountRegimeBanner(elements.regimeBanner, app);
+mountAlertStrip(elements.alertStrip, app);
 mountAppTabs(elements.tabs, app);
 mountScreenerPanel(elements.screener, app);
 mountComparisonMatrix(elements.matrix, app);
