@@ -117,6 +117,32 @@ export function earningsReaction(series, release) {
   return { date: release.date, timing: release.timing, move: close[reaction] / close[base] - 1, baseDate: dates[base], reactionDate: dates[reaction] };
 }
 
+/**
+ * V6.0: the reaction to the most recent release whose reaction session is the last close, set
+ * against the typical move (median absolute reaction) of the releases BEFORE it, so the new
+ * reaction does not grade itself. Null when the last close is no release's reaction session.
+ * @returns {{ date:string, timing:string, move:number, baseDate:string, reactionDate:string,
+ *             typical:number|null, ratio:number|null, count:number } | null}
+ */
+export function latestReaction(asset) {
+  const events = asset ? asset.events : null;
+  if (!events || events.status === 'unavailable' || !Array.isArray(events.earnings)) return null;
+  const series = asset.longSeries ?? asset.series;
+  if (!series || !Array.isArray(series.dates) || !series.dates.length) return null;
+  const last = series.dates[series.dates.length - 1];
+  const reactions = events.earnings.map((release) => earningsReaction(series, release)).filter(Boolean);
+  const latest = reactions.find((reaction) => reaction.reactionDate === last);
+  if (!latest) return null;
+  const prior = reactions.filter((reaction) => reaction.date < latest.date).map((reaction) => Math.abs(reaction.move));
+  const typical = prior.length >= EVENT_CONFIG.minEarningsSamples ? median(prior) : null;
+  return {
+    ...latest,
+    typical,
+    ratio: isNum(typical) && typical > 0 ? Math.abs(latest.move) / typical : null,
+    count: prior.length,
+  };
+}
+
 /** The next ex-dividend date: Yahoo's when it lists a future one, otherwise estimated from the payment rhythm. */
 export function nextExDividendDate(events, dividends, today) {
   if (events && events.nextExDividend && events.nextExDividend.date >= today) {

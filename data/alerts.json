@@ -1,0 +1,10 @@
+{
+ "schema": "quantlens.alerts/1",
+ "updated": null,
+ "notes": [
+  "Alerts sent by the hourly news watch (scripts/news_watch.py, V6.0): major news that names a watchlist asset or a related name and is backed by the market or by several headlines, and market-wide shocks.",
+  "delivery 'dismissed' means the optional Gemini check judged that the headline does not report the event, so it was not sent.",
+  "A record of what the fixed rules flagged, not a forecast and not advice."
+ ],
+ "alerts": []
+}

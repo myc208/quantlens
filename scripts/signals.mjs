@@ -17,6 +17,9 @@
  * can report a flip across the 200-day average or the 20/50-day EMA cross once it has held for
  * a second close.
  *
+ * V6.0: the earnings reaction of the last session (lastReaction), when that session was the
+ * reaction to a release, against the typical move of the releases before it.
+ *
  * V5.2: each tradable asset's Decision Radar tier over its last three sessions (tierHistory), so
  * the briefing can report a move into Dead Money, or out of it once that has held for a second
  * close. Indices carry an empty list: they are not in the radar.
@@ -37,7 +40,7 @@ import { normaliseSnapshot } from '../src/services/snapshotService.js';
 import { analyzeTechnicals } from '../src/engines/technicalEngine.js';
 import { analyzeFundamentals } from '../src/engines/fundamentalEngine.js';
 import { valueOf } from '../src/core/derivationTracer.js';
-import { analyzeEvents } from '../src/engines/eventEngine.js';
+import { analyzeEvents, latestReaction } from '../src/engines/eventEngine.js';
 import { holidaysFor } from '../src/engines/macroCalendarEngine.js';
 import { latestShock } from '../src/engines/riskEngine.js';
 import { analyzeFactors, benchmarkFor } from '../src/engines/factorEngine.js';
@@ -89,6 +92,7 @@ async function main() {
         ? { date: next.meta.date, dateTo: next.meta.dateTo ?? null, timing: next.meta.timing ?? null, days: next.value, tradingDays: next.meta.tradingDays }
         : null,
       typicalMove: move.status === 'ok' ? move.value : null,
+      lastReaction: asset.assetClass === 'index' ? null : latestReaction(asset),
       worstMove: move.status === 'ok' ? move.meta.worst : null,
       nextExDividend: exDividend.status === 'ok'
         ? { date: exDividend.meta.date, estimated: Boolean(exDividend.meta.estimated), days: exDividend.value }
