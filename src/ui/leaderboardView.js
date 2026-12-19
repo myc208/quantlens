@@ -23,11 +23,15 @@
  * opened with the "+" button, so nothing is ever cut off or scrolled sideways.
  *
  * sortRows is a pure function so the ordering rules can be unit-tested.
+ *
+ * V6.0: "Download CSV" saves the table as shown (the filters, the order and the column set)
+ * with every column, folded or not; built in the browser, nothing is sent anywhere.
  */
 
 import { MAX_SELECTED, filterAssets, hasActiveFilters } from '../core/store.js';
 import { isNum } from '../core/precisionMath.js';
 import { valueOf } from '../core/derivationTracer.js';
+import { toCsv, csvFilename, downloadCsv, metricCell } from '../core/csvExport.js';
 
 // Sort order of the trend regimes, strongest trend first. Extended sits below Uptrend:
 // stretched, not stronger.
@@ -81,6 +85,29 @@ export const RADAR_COLUMNS = Object.freeze([
 export const RADAR_SORT = Object.freeze({ key: 'healthTier', direction: 'descending' });
 
 /** The two column sets, by the id the toolbar switch uses. */
+/**
+ * The table as CSV rows (V6.0): ticker, name and currency, then every column of the set in order.
+ * Prices and traded value are in the display currency, percentages are ×100 and say so.
+ * @param {{ asset:object, metrics:object, values:object }[]} rows in the order shown
+ */
+export function boardCsvRows(rows, columns, { currency, rangeShort }) {
+  const shown = columns.filter((column) => column.id !== 'ticker');
+  const unitOf = (column) => {
+    const sample = rows.map((row) => row.metrics[column.id]).find((metric) => metric && metric.status === 'ok');
+    return sample ? sample.unit : null;
+  };
+  const header = ['Ticker', 'Name', 'Currency', ...shown.map((column) => {
+    const label = column.ranged ? `${column.label} ${rangeShort}` : column.label;
+    if (column.id === 'price' || column.id === 'dollarVolume') return `${label} (${currency})`;
+    return unitOf(column) === 'pct' ? `${label} (%)` : label;
+  })];
+  const body = rows.map((row) => [row.asset.ticker, row.asset.name, row.asset.currency, ...shown.map((column) => {
+    if (column.id === 'price' || column.id === 'dollarVolume') return row.values[column.id];
+    return metricCell(row.metrics[column.id]);
+  })]);
+  return [header, ...body];
+}
+
 export const COLUMN_SETS = Object.freeze({
   overview: Object.freeze({ label: 'Overview', columns: BOARD_COLUMNS, sort: DEFAULT_SORT }),
   radar: Object.freeze({ label: 'Decision Radar', columns: RADAR_COLUMNS, sort: RADAR_SORT }),
@@ -369,6 +396,7 @@ export function mountLeaderboardView(root, app) {
           <div class="toolbar-actions">
             ${setToggle()}
             ${sort.key !== defaultSort().key || sort.direction !== defaultSort().direction ? '<button type="button" class="btn btn--sm" data-action="reset-sort" data-key="board|reset-sort">Default order</button>' : ''}
+            ${rows.length ? '<button type="button" class="btn btn--sm" data-action="csv" data-key="board|csv" title="Save this table, as filtered and sorted, as a CSV file">Download CSV</button>' : ''}
             <span class="pill-note">${state.selected.length} of ${MAX_SELECTED} in the comparison</span>
           </div>
         </header>
@@ -400,6 +428,15 @@ export function mountLeaderboardView(root, app) {
         if (sort.key === column.id) sort = { key: column.id, direction: sort.direction === 'ascending' ? 'descending' : 'ascending' };
         else sort = { key: column.id, direction: column.first };
         render();
+        break;
+      }
+      case 'csv': {
+        const state = store.getState();
+        const visible = filterAssets(state.snapshot.assets, state.filters, app.trends(), app.tiers());
+        const sortedBy = columns().find((column) => column.id === sort.key) ?? columns()[1];
+        const ordered = sortRows(visible.map(rowFor), sort.key, sort.direction, sortedBy.then ?? null);
+        const text = toCsv(boardCsvRows(ordered, columns(), { currency: state.currency, rangeShort: h.rangeInfo(state.range).short }));
+        downloadCsv(csvFilename(set === 'radar' ? 'decision-radar' : 'leaderboard', state.snapshot.generatedAt), text);
         break;
       }
       case 'reset-sort':

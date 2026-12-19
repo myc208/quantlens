@@ -51,6 +51,7 @@ import { seedFromString } from './engines/monteCarloEngine.js';
 import { PORTFOLIO_CONFIG } from './engines/portfolioEngine.js';
 import { analyzeCrashReplays, REPLAY_PREFIX } from './engines/crashReplayEngine.js';
 import { analyzePortfolioRadar } from './engines/portfolioRadarEngine.js';
+import { portfolioIncome } from './engines/incomeEngine.js';
 import { analyzeRotation } from './engines/rotationEngine.js';
 import { analyzeStress } from './engines/stressEngine.js';
 import { analyzeRadar, radarBenchmark } from './engines/radarEngine.js';
@@ -630,6 +631,21 @@ function portfolioRadar() {
   return portfolioRadarMemo.value;
 }
 
+// Income (V6.0): the allocation's trailing yield and dividend calendar. It ignores the time range.
+let incomeMemo = { key: null, snapshot: null, value: null };
+
+function income() {
+  const state = store.getState();
+  if (!state.snapshot) return null;
+  const weights = selectPortfolioWeights(state).filter((entry) => state.snapshot.byTicker[entry.ticker]);
+  const key = weights.map((entry) => `${entry.ticker}:${entry.weight}`).join(',');
+  if (incomeMemo.key !== key || incomeMemo.snapshot !== state.snapshot) {
+    const today = new Date().toISOString().slice(0, 10);
+    incomeMemo = { key, snapshot: state.snapshot, value: portfolioIncome(weights.map((entry) => ({ asset: state.snapshot.byTicker[entry.ticker], weight: entry.weight })), today) };
+  }
+  return incomeMemo.value;
+}
+
 // Rotation (V3.3): every tradable's 1- and 3-month relative strength, one analysis per
 // snapshot and benchmark choice. It does not depend on the time range.
 let rotationMemo = { key: null, value: null };
@@ -821,6 +837,7 @@ const app = {
   portfolio,
   crashReplays,
   portfolioRadar,
+  income,
   rotation,
   backtest,
   radarRecord,

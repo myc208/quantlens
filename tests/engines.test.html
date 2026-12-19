@@ -202,8 +202,10 @@
     import * as portfolioRadar from '../src/engines/portfolioRadarEngine.js';
     import { plotPoints } from '../src/ui/rotationView.js';
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
-    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
-    import { roundAllocation } from '../src/ui/portfolioSandbox.js';
+    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK, boardCsvRows } from '../src/ui/leaderboardView.js';
+    import { roundAllocation, portfolioCsvRows } from '../src/ui/portfolioSandbox.js';
+    import * as csvExport from '../src/core/csvExport.js';
+    import * as income from '../src/engines/incomeEngine.js';
     import * as alertStrip from '../src/ui/alertStrip.js';
     import * as sinceStrip from '../src/ui/sinceStrip.js';
     import * as newsView from '../src/ui/newsView.js';
@@ -5287,6 +5289,107 @@
           expect(times.every((time, index) => index === 0 || times[index - 1] >= time)).toBeTrue();
         }
         expect(storeModule.VIEWS).toContain('news');
+      });
+    });
+
+    suite('csv export and portfolio income, checked by hand (V6.0)', () => {
+      test('cells: numbers rounded, text quoted when needed, formulas defused, UTF-8 marked', () => {
+        expect(csvExport.csvCell(12.3456789)).toBe('12.345679');
+        expect(csvExport.csvCell(-0.5)).toBe('-0.5');
+        expect(csvExport.csvCell(null)).toBe('');
+        expect(csvExport.csvCell(NaN)).toBe('');
+        expect(csvExport.csvCell(true)).toBe('yes');
+        expect(csvExport.csvCell('Berkshire Hathaway Inc. (Class B)')).toBe('Berkshire Hathaway Inc. (Class B)');
+        expect(csvExport.csvCell('Weighted, as shown')).toBe('"Weighted, as shown"');
+        expect(csvExport.csvCell('He said "hi"')).toBe('"He said ""hi"""');
+        expect(csvExport.csvCell('=HYPERLINK("x")')).toBe('"\'=HYPERLINK(""x"")"');
+        expect(csvExport.csvCell('-2+3')).toBe("'-2+3");
+        expect(csvExport.csvCell('@SUM(A1)')).toBe("'@SUM(A1)");
+        expect(csvExport.toCsv([['a', 'b'], [1, null]])).toBe('\uFEFFa,b\r\n1,\r\n');
+        expect(csvExport.csvFilename('leaderboard', '2026-12-19T01:31:54Z')).toBe('quantlens-leaderboard-2026-12-19.csv');
+        expect(csvExport.metricCell({ status: 'ok', value: 0.1234, unit: 'pct' })).toBeCloseTo(12.34, 1e-12);
+        expect(csvExport.metricCell({ status: 'ok', value: 'Uptrend', unit: 'label' })).toBe('Uptrend');
+        expect(csvExport.metricCell({ status: 'na', value: null, unit: 'pct' })).toBeNull();
+      });
+      test('downloadCsv hands a Blob to the browser and revokes it', async () => {
+        const made = [];
+        const revoked = [];
+        let clicked = null;
+        const urls = { createObjectURL: (blob) => { made.push(blob); return 'blob:x'; }, revokeObjectURL: (href) => revoked.push(href) };
+        const doc = { body: { appendChild() {} }, createElement: () => ({ click() { clicked = this.download; }, remove() {} }) };
+        expect(csvExport.downloadCsv('a.csv', 'x,y\r\n', { doc, urls })).toBe('a.csv');
+        expect(clicked).toBe('a.csv');
+        expect(await made[0].text()).toBe('x,y\r\n');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect(revoked).toEqual(['blob:x']);
+      });
+      test('the Leaderboard and Portfolio rows say their units and keep the order shown', () => {
+        const metric = (value, unit) => ({ status: 'ok', value, unit });
+        const rows = [
+          { asset: { ticker: 'AMD', name: 'AMD, Inc.', currency: 'USD' }, values: { price: 101.5 }, metrics: { trendRegime: metric('Uptrend', 'label'), periodReturn: metric(0.25, 'pct'), price: metric(101.5, 'currency') } },
+          { asset: { ticker: 'D05.SI', name: 'DBS', currency: 'SGD' }, values: { price: 44.1 }, metrics: { trendRegime: metric('Pullback', 'label'), periodReturn: { status: 'na' }, price: metric(59.3, 'currency') } },
+        ];
+        const columns = [{ id: 'ticker', label: 'Asset' }, { id: 'trendRegime', label: 'Trend' }, { id: 'periodReturn', label: 'Return', ranged: true }, { id: 'price', label: 'Price' }];
+        expect(boardCsvRows(rows, columns, { currency: 'USD', rangeShort: '1Y' })).toEqual([
+          ['Ticker', 'Name', 'Currency', 'Trend', 'Return 1Y (%)', 'Price (USD)'],
+          ['AMD', 'AMD, Inc.', 'USD', 'Uptrend', 25, 101.5],
+          ['D05.SI', 'DBS', 'SGD', 'Pullback', null, 44.1],
+        ]);
+        const csv = portfolioCsvRows({
+          weights: [{ ticker: 'A', weight: 60 }, { ticker: 'B', weight: 20 }],
+          assets: { A: { name: 'Alpha', currency: 'USD' }, B: { name: 'Beta', currency: 'SGD' } },
+          contributions: [{ ticker: 'A', annualReturn: 0.1, annualVolatility: 0.2, returnContribution: 0.075, riskShare: 0.9, beta: 1.1, driverCorrelation: 0.8 }],
+          radarHoldings: [{ ticker: 'A', tier: 'Healthy', score: 4, trap: 'No trap', stop: -0.1 }],
+          income: { ok: true, weightedYield: 0.0125, holdings: [{ ticker: 'B', yield: 0.05, exDates: ['2026-05-01', '2026-11-01'], next: { date: '2027-05-01', estimated: true } }] },
+          rangeShort: '6M', stopSum: -0.075,
+        });
+        expect(csv[0][4]).toBe('Return 6M annualised (%)');
+        expect(csv[1].slice(0, 4)).toEqual(['A', 'Alpha', 'USD', 75]);
+        expect(csv[1][14]).toBeCloseTo(-7.5, 1e-12);                          // −10% stop × 75% weight
+        expect(csv[2].slice(3, 4)).toEqual([25]);
+        expect(csv[2].slice(15)).toEqual([5, '2026-05-01 2026-11-01', '2027-05-01', true]);
+        expect(csv[3][0]).toBe('Mix');
+        expect(csv[3][14]).toBeCloseTo(-7.5, 1e-12);
+        expect(csv[3][15]).toBeCloseTo(1.25, 1e-12);
+      });
+      test('income: trailing yield, months and the next ex-date, by hand', () => {
+        // Quarterly payer: 0.50 on four ex-dates inside the year to 2026-12-18, one older; last close 40.
+        const payer = { ticker: 'PAY', assetClass: 'equity', currency: 'SGD', events: null,
+          longSeries: { dates: ['2026-12-17', '2026-12-18'], close: [39, 40] },
+          dividends: { dates: ['2025-11-10', '2026-02-10', '2026-05-11', '2026-08-10', '2026-11-10'], amounts: [0.5, 0.5, 0.5, 0.5, 0.5] } };
+        const profile = income.incomeProfile(payer, '2026-12-19');
+        expect(profile.payments).toBe(4);
+        expect(profile.yield).toBeCloseTo(2 / 40, 1e-12);                      // 4 × 0.50 / 40 = 5%
+        expect(profile.months).toEqual([1, 4, 7, 10]);                         // Feb, May, Aug, Nov
+        expect(profile.last).toEqual({ date: '2026-11-10', amount: 0.5 });
+        expect(profile.next.estimated).toBeTrue();                             // last + the median gap (~91 days)
+        expect(profile.next.date > '2027-02-01' && profile.next.date < '2027-02-20').toBeTrue();
+        const listed = income.incomeProfile({ ...payer, events: { nextExDividend: { date: '2027-01-05' } } }, '2026-12-19');
+        expect(listed.next).toEqual({ date: '2027-01-05', estimated: false, gapDays: null });
+        const none = { ticker: 'NONE', assetClass: 'equity', currency: 'USD', events: null, longSeries: { dates: ['2026-12-18'], close: [100] }, dividends: { dates: [], amounts: [] } };
+        const index = { ticker: '^GSPC', assetClass: 'index', longSeries: { dates: ['2026-12-18'], close: [6000] } };
+        expect(income.incomeProfile(index, '2026-12-19').yield).toBeNull();
+        // Weights 30 and 10 are 75% and 25%: 0.75 × 5% + 0.25 × 0% = 3.75%.
+        const mix = income.portfolioIncome([{ asset: payer, weight: 30 }, { asset: none, weight: 10 }], '2026-12-19');
+        expect(mix.weightedYield).toBeCloseTo(0.0375, 1e-12);
+        expect(mix.payers).toEqual(['PAY']);
+        expect(mix.nonPayers).toEqual(['NONE']);
+        expect(mix.calendar.map((cell) => cell.tickers.length)).toEqual([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+        expect(mix.upcoming.map((entry) => entry.ticker)).toEqual(['PAY']);
+        expect(income.portfolioIncome([], '2026-12-19').ok).toBeFalse();
+      });
+      test('income matches the Decision Radar\'s trailing yield on the committed snapshot', async () => {
+        const snapshot = snapshotService.normaliseSnapshot(await rawSnapshot());
+        let checked = 0;
+        for (const asset of snapshot.assets) {
+          if (asset.assetClass === 'index') continue;
+          const radarYield = radar.analyzeRadar(asset).metrics.trailingYield;
+          const own = income.incomeProfile(asset, '2026-12-19');
+          if (radarYield.status !== 'ok') continue;
+          expect(own.yield).toBeCloseTo(radarYield.value, 1e-12);
+          checked += 1;
+        }
+        expect(checked).toBeGreaterThan(10);
       });
     });
 
