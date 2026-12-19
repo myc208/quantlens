@@ -151,6 +151,10 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # V6.0: optional private holdings alerts. The list never leaves this step: it goes to
+          # scripts/holdings.mjs through the environment, and the message to a private chat only.
+          QUANTLENS_HOLDINGS: ${{ secrets.QUANTLENS_HOLDINGS }}
+          QUANTLENS_HOLDINGS_CHAT_ID: ${{ secrets.QUANTLENS_HOLDINGS_CHAT_ID }}
           QUANTLENS_FETCH: ${{ steps.fetch.outcome }}
           QUANTLENS_VALIDATE: ${{ steps.validate.outcome }}
           QUANTLENS_GATE1: ${{ steps.gate1.outcome }}

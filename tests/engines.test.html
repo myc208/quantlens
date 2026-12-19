@@ -5354,6 +5354,46 @@
     });
 
     suite('decision radar: two-stage stops, checked by hand', () => {
+      test('holdingStop (V6.0): a held position\'s stop, anchored at the price paid, checked by hand', () => {
+        const dates = ['2026-01-05', '2026-01-06', '2026-01-07', '2026-01-08', '2026-01-09', '2026-01-12', '2026-01-13', '2026-01-14', '2026-01-15'];
+        const closes = [100, 98, 104, 112, 118, 120, 110, 101, 100];
+        const upTo = (n) => ({ dates: dates.slice(0, n + 1), close: closes.slice(0, n + 1) });
+        const stop = { initPct: -0.10, breakevenPct: 0.15, trailPct: -0.12 };
+        const held = { entry: 100, since: '2026-01-05' };
+        // Stage one: 100 × (1 − 10%) = 90 while no close has reached 100 × 1.15 = 115.
+        const early = radar.holdingStop(upTo(1), held, stop);
+        expect(early.stage).toBe(1);
+        expect(early.level).toBeCloseTo(90, 1e-12);
+        expect(early.breached).toBeFalse();
+        // 118 reaches the trigger: stage two, max(100, 118 × 0.88 = 103.84), and this close raised it.
+        const raised = radar.holdingStop(upTo(4), held, stop);
+        expect(raised.stage).toBe(2);
+        expect(raised.level).toBeCloseTo(103.84, 1e-9);
+        expect(raised.raised).toBeTrue();
+        expect(raised.high).toBe(118);
+        // The trail follows the highest close (120 → 105.6); 110 holds, 101 closes through it.
+        const crossed = radar.holdingStop(upTo(7), held, stop);
+        expect(crossed.level).toBeCloseTo(105.6, 1e-9);
+        expect(crossed.breached).toBeTrue();
+        expect(crossed.crossed).toBeTrue();
+        expect(crossed.raised).toBeFalse();
+        expect(crossed.gap).toBeCloseTo(101 / 105.6 - 1, 1e-12);
+        const still = radar.holdingStop(upTo(8), held, stop);
+        expect(still.breached).toBeTrue();
+        expect(still.crossed).toBeFalse();                                    // already below yesterday: not news again
+        // A trail below the entry is floored at the entry: max(100, 118 × 0.80 = 94.4).
+        expect(radar.holdingStop(upTo(4), held, { ...stop, trailPct: -0.20 }).level).toBe(100);
+        // No purchase date: no highest close to trail, so stage one only.
+        const undated = radar.holdingStop(upTo(7), { entry: 100, since: null }, stop);
+        expect(undated.stage).toBe(1);
+        expect(undated.dated).toBeFalse();
+        expect(undated.high).toBeNull();
+        // Bought on the last close and already under the stop: crossed on day one.
+        const dayOne = radar.holdingStop({ dates: ['2026-01-05', '2026-01-06'], close: [100, 85] }, { entry: 100, since: '2026-01-06' }, stop);
+        expect(dayOne.crossed).toBeTrue();
+        expect(radar.holdingStop(upTo(3), { entry: 100, since: '2026-02-01' }, stop)).toBeNull();   // bought after the last close
+        expect(radar.holdingStop(upTo(3), { entry: 0, since: null }, stop)).toBeNull();
+      });
       test('the three horizons from σ = 1% a day in a calm market', () => {
         const short = radar.horizonStop('short', 0.01, 1);
         expect(short.initPct).toBeCloseTo(-0.02 * Math.sqrt(5), 1e-12);               // 4.47%
