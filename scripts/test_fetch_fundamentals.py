@@ -1518,7 +1518,7 @@ class RiskFirstBriefing(unittest.TestCase):
         lines = text.split("\n")
         self.assertEqual(lines[0], "QuantLens daily briefing · Fri 20 Nov 2026")
         self.assertTrue(lines[1].startswith("🔴 Market mood: nervous"))
-        order = ["⚡ What happened today", "US / Global · 2 heading up · 1 climbing back · 2 heading down",
+        order = ["⚡ Worth knowing today", "US / Global · 2 heading up · 1 climbing back · 2 heading down",
                  "SGX · 1 heading up · 1 heading down", "Crypto (24/7) · 2 heading down", "Next 30 days",
                  "Where things stand: 3 heading up · 1 climbing back · 5 heading down", "✅ 10/10 fresh"]
         positions = [text.index(marker) for marker in order]
@@ -1555,7 +1555,7 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_a_quiet_day_has_no_trigger_block_and_never_says_nothing_happened(self):
         calm = [dict(row, zScore=0.2, dailyReturn=0.001) for row in self.signals()]
         text = self.text(signals=calm, snapshot=self.snapshot(regime_rows=[["2026-11-20", 13.1, 14.2, 17.1]]))
-        self.assertNotIn("What happened today", text)
+        self.assertNotIn("Worth knowing today", text)
         for banned in ("No notable", "No heading up", "No heading down", "No shifts", "Movers:"):
             self.assertNotIn(banned, text)
 
@@ -1662,8 +1662,8 @@ class RiskFirstBriefing(unittest.TestCase):
     def test_flips_sit_after_moves_and_before_tone(self):
         rows = [self.row("MU", dailyReturn=-0.139, zScore=-2.63, trendHistory=self.states(("Uptrend", True, True), ("Recovering", False, True), ("Recovering", False, True)))]
         shifts = [{"ticker": "MU", "from": "positive", "to": "negative", "before": 0.5, "after": -0.5, "delta": -1.0, "headline": "H"}]
-        block = self.text(signals=rows, shifts=shifts).split("⚡ What happened today\n")[1].split("\n\n")[0].split("\n")
-        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Tone"])
+        block = self.text(signals=rows, shifts=shifts).split("⚡ Worth knowing today\n")[1].split("\n\n")[0].split("\n")
+        self.assertEqual([line.split(":")[0] for line in block if line.startswith("•")], ["• Big moves", "• Trend changes (held two closes)", "• Headline tone"])
 
     # --- trigger records, shared with data/bot_context.json (V3.4) -----------------------
 
@@ -1745,9 +1745,19 @@ class RiskFirstBriefing(unittest.TestCase):
         shifts = [{"ticker": "^GSPC", "from": "negative", "to": "positive", "before": -0.4, "after": 0.4, "delta": 0.8, "headline": "Index"},
                   {"ticker": "WMT", "from": "positive", "to": "negative", "before": 0.24, "after": -0.09, "delta": -0.33, "headline": "W" * 90}]
         text = self.text(shifts=shifts, previous=self.previous(as_of="2026-11-20"))
-        self.assertIn("⚡ What happened today\n• Tone: WMT positive → negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
+        self.assertIn("⚡ Worth knowing today\n• Headline tone: WMT turned negative (+0.24 → −0.09)\n   " + "W" * 67 + "...", text)
         self.assertNotIn("Index", text)
         self.assertNotIn("Headline tone shifts", text)
+
+    def test_a_tone_shift_that_keeps_its_label_says_which_way_it_moved(self):
+        def shift(old, new, before, after):
+            return {"ticker": "BRK-B", "from": old, "to": new, "before": before, "after": after, "delta": after - before}
+        self.assertEqual(ff.tone_text(shift("positive", "positive", 0.16, 0.64)), "BRK-B more positive (+0.16 → +0.64)")
+        self.assertEqual(ff.tone_text(shift("positive", "positive", 0.55, 0.17)), "BRK-B less positive (+0.55 → +0.17)")
+        self.assertEqual(ff.tone_text(shift("negative", "negative", -0.1, -0.5)), "BRK-B more negative (−0.10 → −0.50)")
+        self.assertEqual(ff.tone_text(shift("positive", "neutral", 0.69, 0.0)), "BRK-B turned neutral (+0.69 → 0.00)")
+        for old, new in (("positive", "positive"), ("negative", "positive")):
+            self.assertNotIn(f"{old} → {new}", ff.tone_text(shift(old, new, 0.2, 0.6)))
 
     # --- next 30 days -------------------------------------------------------------
 
@@ -1791,7 +1801,7 @@ class RiskFirstBriefing(unittest.TestCase):
         text = self.text(outcome="failed", failed_step="Gate 2 (browser tests)", signals=None)
         lines = text.split("\n")
         self.assertTrue(lines[2].startswith("❌ Gate 2 (browser tests) failed, so today's data was NOT published"))
-        for absent in ("Market mood", "What happened today", "US / Global", "Next 30 days"):
+        for absent in ("Market mood", "Worth knowing today", "US / Global", "Next 30 days"):
             self.assertNotIn(absent, text)
         self.assertIn("❌ Gate 2 (browser tests) failed · held back", text)
         refresh = self.text(outcome="failed", failed_step="data refresh")

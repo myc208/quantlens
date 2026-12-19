@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseCommand, runCommand, assetCard, detailsCard, plainCard, COMMANDS,
-  regimeLines, rotationLines, upcomingLines,
+  regimeLines, rotationLines, upcomingLines, toneChange,
 } from '../src/commands.js';
 import { renderLine, groupLines, chunk, TELEGRAM_LIMIT } from '../src/format.js';
 import { FIXTURE, FIXTURE_V5, COMMITTED, ENV, clone, markdownProblem } from './helpers.mjs';
@@ -142,10 +142,17 @@ test('/regime says what the mood means, without naming the VIX curve', () => {
 test('/triggers lists what fired in the snapshot', () => {
   const lines = plain(reply('/triggers'));
   assert.equal(lines[0], 'Triggers in the snapshot of 22 Nov 2026');
-  assert.equal(lines[1], '• Tone: WMT negative → positive (−0.09 → +0.26)');
+  assert.equal(lines[1], '• Headline tone: WMT turned positive (−0.09 → +0.26)');
   assert.equal(lines[2], '   “Walmart (WMT) Stock May Be Fully Valued After Earnings News”');
-  assert.equal(lines.filter((line) => line.startsWith('• Tone:')).length, 3);
+  assert.equal(lines.filter((line) => line.startsWith('• Headline tone:')).length, 3);
   assert.equal(lines.at(-2), 'Computed when the snapshot was built (2026-11-22 04:03:19 UTC), against the snapshot before it.');
+});
+
+test('a tone shift that keeps its label says which way it moved', () => {
+  assert.equal(toneChange({ from: 'positive', to: 'positive', before: 0.16, after: 0.64 }), 'more positive');
+  assert.equal(toneChange({ from: 'positive', to: 'positive', before: 0.55, after: 0.17 }), 'less positive');
+  assert.equal(toneChange({ from: 'negative', to: 'positive', before: -0.09, after: 0.26 }), 'turned positive');
+  assert.equal(toneChange({ from: 'positive', to: 'neutral', before: 0.69, after: 0 }), 'turned neutral');
 });
 
 test('/triggers on a quiet day and on a busy one', () => {

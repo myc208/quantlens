@@ -3455,6 +3455,22 @@ def earnings_size(row: dict[str, Any]) -> str:
 TIMING_WORDS = {"before-open": "before the open", "during-session": "during the session", "after-close": "after the close"}
 
 
+def tone_change(shift: dict[str, Any]) -> str:
+    """'turned negative' when the label flipped, else 'more positive' or 'less positive' (V5.2): the
+    label alone ('positive -> positive') hid the shift that made it a trigger."""
+    label = shift.get("to") or "neutral"
+    if shift.get("from") != shift.get("to"):
+        return f"turned {label}"
+    if label == "neutral":
+        return "still neutral"
+    return f"{'more' if abs(shift['after']) > abs(shift['before']) else 'less'} {label}"
+
+
+def tone_text(shift: dict[str, Any]) -> str:
+    """'BRK-B more positive (+0.16 → +0.64)': the mean headline score runs from −1 to +1."""
+    return f"{shift['ticker']} {tone_change(shift)} ({signed(shift['before'])} → {signed(shift['after'])})"
+
+
 def collect_triggers(snapshot: dict[str, Any], signals: list[dict[str, Any]], shifts: list[dict[str, Any]] | None,
                      previous: dict[str, Any] | None, now: datetime, weekend: bool) -> list[dict[str, Any]]:
     """Everything the ⚡ block reports, as records (V3.4): the Telegram message renders them and
@@ -3541,7 +3557,7 @@ def render_triggers(triggers: list[dict[str, Any]], fmt: BriefingFormat) -> tupl
                               f"({sessions} trading day{'s' if sessions != 1 else ''}) · {earnings_size(earnings)}"))
         seen["earnings"].add(earnings["ticker"])
     for shift in by_kind["tone"]:
-        lines.append(fmt.text(f"• Tone: {shift['ticker']} {shift['from']} → {shift['to']} ({signed(shift['before'])} → {signed(shift['after'])})"))
+        lines.append(fmt.text(f"• Headline tone: {tone_text(shift)}"))
         if shift.get("headline"):
             headline = shift["headline"] if len(shift["headline"]) <= 70 else shift["headline"][:67].rstrip() + "..."
             lines.append("   " + fmt.italic(headline))
@@ -3789,7 +3805,8 @@ def build_briefing(snapshot: dict[str, Any] | None, signals: list[dict[str, Any]
         rows = signals or []
         triggers, seen = briefing_triggers(snapshot, rows, shifts, previous, now, weekend, fmt)
         if triggers:
-            lines += ["", fmt.bold("⚡ What happened today")] + triggers
+            # V5.2: "Worth knowing", not "What happened": the block also holds FOMC, CPI and earnings still ahead.
+            lines += ["", fmt.bold("⚡ Worth knowing today")] + triggers
         if not signals:
             lines += ["", fmt.text("Signals are unavailable in this run (the engines could not be run).")]
         if weekend:

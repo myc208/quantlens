@@ -332,6 +332,14 @@ function moveText(move) {
   return `${move.ticker} ${pct(move.dailyReturn, 1, { signed: true })} (${z}${size})`;
 }
 
+/** "turned positive", or "more positive" / "less positive" when the label held (V5.2). */
+export function toneChange(tone) {
+  const label = tone.to ?? 'neutral';
+  if (tone.from !== tone.to) return `turned ${label}`;
+  if (label === 'neutral') return 'still neutral';
+  return `${Math.abs(tone.after) > Math.abs(tone.before) ? 'more' : 'less'} ${label}`;
+}
+
 export function triggerLines(context) {
   const triggers = context.triggers;
   const lines = [[bold(`Triggers in the snapshot of ${longDate(context.asOf)}`)]];
@@ -356,7 +364,7 @@ export function triggerLines(context) {
     lines.push(`• Earnings: ${earnings.ticker} ~${dayLabel(earnings.date)}, ${when} (${earnings.tradingDays} trading day${earnings.tradingDays === 1 ? '' : 's'})${size}`);
   }
   for (const tone of of('tone')) {
-    lines.push(`• Tone: ${tone.ticker} ${tone.from} → ${tone.to} (${fixed(tone.before, 2, { signed: true })} → ${fixed(tone.after, 2, { signed: true })})`);
+    lines.push(`• Headline tone: ${tone.ticker} ${toneChange(tone)} (${fixed(tone.before, 2, { signed: true })} → ${fixed(tone.after, 2, { signed: true })})`);
     if (tone.headline) lines.push(`   “${tone.headline}”`);
   }
   lines.push(`Computed when the snapshot was built (${String(context.builtAt ?? context.asOf).replace('T', ' ').replace('Z', ' UTC')}), against the snapshot before it.`);
