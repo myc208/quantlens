@@ -3465,7 +3465,9 @@ th[aria-sort="ascending"] .board__sort::after {
  * with the screener beside it, a 1280px window leaves it about 940px.
  *   tier A  always          asset, trend regime, RS 3M, return
  *   tier B  >= 920px wide   rank, technical, fundamental, price, volatility, compare
- *   tier C  >= 1200px wide  drawdown, news tone, projection
+ *   tier C  >= 1200px wide  drawdown, beta, traded value, news tone, projection
+ * The Decision Radar set (V5.2): A asset, tier, medium stop; B score, dividend trap, yield,
+ * trend; C RS 3M, short and long stops.
  * Columns that do not fit are listed in the row's details, opened with "+".
  */
 #leaderboard {
@@ -3853,4 +3855,10 @@ th[aria-sort="ascending"] .board__sort::after {
 
 .rot-member--hidden {
   opacity: 0.5;
+}
+
+/* V5.2: a radar check that found nothing (no trap, not checked) reads quieter than a flag. */
+.cell__value--muted {
+  color: var(--text-muted);
+  font-weight: var(--weight-regular);
 }

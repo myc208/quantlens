@@ -201,7 +201,7 @@
     import * as radarRecord from '../src/engines/radarRecordEngine.js';
     import { plotPoints } from '../src/ui/rotationView.js';
     import { rankCommands, scoreCommand } from '../src/ui/commandPalette.js';
-    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK } from '../src/ui/leaderboardView.js';
+    import { sortRows, BOARD_COLUMNS, DEFAULT_SORT, TREND_RANK, RADAR_COLUMNS, RADAR_SORT, COLUMN_SETS, TIER_RANK, TRAP_RANK } from '../src/ui/leaderboardView.js';
     import { roundAllocation } from '../src/ui/portfolioSandbox.js';
 
     /* ================================================================== */
@@ -2950,16 +2950,66 @@
         expect(rows.map((row) => row.ticker)).toEqual(['CCC', 'AAA', 'DDD', 'BBB']);
       });
       test('every column names a real metric, a tier and a first sort direction', () => {
-        const columnIds = BOARD_COLUMNS.map((column) => column.id);
-        expect(new Set(columnIds).size).toBe(columnIds.length);
-        expect(columnIds).toContain(DEFAULT_SORT.key);
-        for (const column of BOARD_COLUMNS) {
-          expect(['a', 'b', 'c']).toContain(column.tier);
-          expect(['ascending', 'descending']).toContain(column.first);
-          if (column.metric && !glossary.hasExplainer(column.metric)) fail(`column "${column.id}" has no explainer`);
+        for (const [name, { columns, sort }] of Object.entries(COLUMN_SETS)) {
+          const columnIds = columns.map((column) => column.id);
+          expect(new Set(columnIds).size).toBe(columnIds.length);
+          expect(columnIds).toContain(sort.key);
+          expect(columnIds[0]).toBe('ticker');
+          for (const column of columns) {
+            expect(['a', 'b', 'c']).toContain(column.tier);
+            expect(['ascending', 'descending']).toContain(column.first);
+            if (column.then) expect(columnIds.includes(column.then)).toBeTrue();
+            if (column.metric && !glossary.hasExplainer(column.metric)) fail(`${name} column "${column.id}" has no explainer`);
+          }
         }
         // Lower volatility is better, so its first click sorts ascending.
         expect(BOARD_COLUMNS.find((column) => column.id === 'periodVolatility').first).toBe('ascending');
+      });
+    });
+
+    suite('leaderboardView: the Decision Radar columns (V5.2)', () => {
+      test('the radar set covers every radar metric, and ranks by tier, Healthy first, then by score', () => {
+        expect(COLUMN_SETS.overview.columns).toBe(BOARD_COLUMNS);
+        expect(COLUMN_SETS.radar.columns).toBe(RADAR_COLUMNS);
+        const metrics = RADAR_COLUMNS.map((column) => column.metric).filter(Boolean);
+        for (const id of radar.RADAR_METRIC_IDS) expect(metrics).toContain(id);
+        expect(RADAR_SORT).toEqual({ key: 'healthTier', direction: 'descending' });
+        expect(RADAR_COLUMNS.find((column) => column.id === 'healthTier').then).toBe('healthScore');
+        expect(Object.keys(TIER_RANK).sort((a, b) => TIER_RANK[b] - TIER_RANK[a])).toEqual([...radar.RADAR_TIERS]);
+        const rows = [
+          { ticker: 'NNN', values: { healthTier: TIER_RANK.Neutral, healthScore: 2 } },
+          { ticker: 'IDX', values: { healthTier: null, healthScore: null } },             // an index: no radar
+          { ticker: 'HH3', values: { healthTier: TIER_RANK.Healthy, healthScore: 3 } },
+          { ticker: 'DM0', values: { healthTier: TIER_RANK['Dead Money'], healthScore: 0 } },
+          { ticker: 'HH4', values: { healthTier: TIER_RANK.Healthy, healthScore: 4 } },
+          { ticker: 'NN1', values: { healthTier: TIER_RANK.Neutral, healthScore: 1 } },   // held Neutral after a failing score
+        ];
+        expect(sortRows(rows, 'healthTier', 'descending', 'healthScore').map((row) => row.ticker)).toEqual(['HH4', 'HH3', 'NNN', 'NN1', 'DM0', 'IDX']);
+      });
+      test('traps sort first, a checked "No trap" before a yield too low to check, and the tightest stop first', () => {
+        expect(TRAP_RANK['Dividend trap']).toBeGreaterThan(TRAP_RANK['No trap']);
+        expect(TRAP_RANK['No trap']).toBeGreaterThan(TRAP_RANK['Not applicable']);
+        for (const id of ['stopShort', 'stopMedium', 'stopLong']) expect(RADAR_COLUMNS.find((column) => column.id === id).first).toBe('descending');
+        const stops = [{ ticker: 'WIDE', values: { stopMedium: -0.25 } }, { ticker: 'TIGHT', values: { stopMedium: -0.07 } }, { ticker: 'IDX', values: { stopMedium: null } }];
+        expect(sortRows(stops, 'stopMedium', 'descending').map((row) => row.ticker)).toEqual(['TIGHT', 'WIDE', 'IDX']);
+      });
+      test('real snapshot: the radar filter now narrows the Leaderboard and Rotation as it does the screener', async () => {
+        const raw = await rawSnapshot();
+        const snapshot = snapshotService.normaliseSnapshot(raw, new Date(raw.generatedAt));
+        const tiers = {};
+        for (const asset of snapshot.assets) {
+          const metric = radar.analyzeRadar(asset, { benchmark: radar.radarBenchmark(asset, snapshot), stress: CALM }).metrics.healthTier;
+          tiers[asset.ticker] = metric.status === 'ok' ? metric.value : null;
+        }
+        const filters = { ...storeModule.DEFAULT_FILTERS, radar: 'dead-money' };
+        const shown = storeModule.filterAssets(snapshot.assets, filters, {}, tiers);
+        expect(shown.length).toBeGreaterThan(0);
+        for (const asset of shown) expect(tiers[asset.ticker]).toBe('Dead Money');
+        expect(storeModule.filterAssets(snapshot.assets, filters, {}, {}).length).toBe(0);   // without the tiers nothing matches
+        for (const file of ['../src/ui/leaderboardView.js', '../src/ui/rotationView.js', '../src/ui/screenerPanel.js']) {
+          const source = await (await fetch(file, { cache: 'no-store' })).text();
+          for (const call of source.match(/filterAssets\(.*/g)) expect(call.includes("app.tiers()")).toBeTrue();
+        }
       });
     });
 
