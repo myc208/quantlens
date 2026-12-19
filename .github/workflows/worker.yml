@@ -13,12 +13,14 @@ on:
     paths:
       - "worker/**"
       - "data/bot_context.json"
+      - "data/alerts.json"
       - ".github/workflows/worker.yml"
       - ".github/workflows/gemini-check.yml"
   pull_request:
     paths:
       - "worker/**"
       - "data/bot_context.json"
+      - "data/alerts.json"
       - ".github/workflows/worker.yml"
       - ".github/workflows/gemini-check.yml"
   workflow_dispatch:

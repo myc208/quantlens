@@ -132,8 +132,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "data: refresh market snapshot ($(date -u +%Y-%m-%d))"
-          git pull --rebase origin "$BRANCH"
-          git push origin "HEAD:$BRANCH"
+          # V6.0: the hourly news watch can push data/alerts.json in between, so retry the rebase.
+          for attempt in 1 2 3; do
+            if git pull --rebase origin "$BRANCH" && git push origin "HEAD:$BRANCH"; then
+              exit 0
+            fi
+            sleep $((attempt * 10))
+          done
+          exit 1
 
       # Runs whatever happened above, so a failed run is reported too. The secrets are
       # given to this step alone, never to the steps that run third-party data code.
