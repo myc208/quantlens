@@ -5,4 +5,4 @@
 #
 # Pinned: it decides which days the US market is closed, and it runs in the same
 # process as the FRED key, so a new release is taken deliberately, not automatically.
-exchange_calendars==4.13.3
+exchange_calendars==4.13.4
