@@ -310,6 +310,25 @@ MONTHS = {name: number for number, name in enumerate(
 
 USER_AGENT = "Mozilla/5.0 (compatible; quantlens-data-pipeline)"
 
+# V6.0 checkpoint 3: a guard against price glitches, and backup prices when Yahoo fails.
+# A close that jumps by more than the limit and comes straight back (to within a third of the limit)
+# is a bad print and is dropped; a last close beyond the limit is held back for one session, until
+# the next close confirms it. The limit is the larger of a fixed size per asset class and 8 times
+# the asset's own robust daily volatility (1.4826 x the median absolute log return of the last year),
+# so a volatile stock's ordinary big days pass untouched.
+GLITCH_LIMIT = {"equity": 0.35, "etf": 0.20, "index": 0.15, "crypto": 0.45}
+GLITCH_SIGMAS = 8.0
+GLITCH_REVERT = 1 / 3
+# Backup closes for an asset Yahoo could not serve: coins from Binance's public market-data host
+# (no key; prices in USDT), US indices from FRED (FRED_API_KEY; closes only). The previous
+# snapshot's series is extended with the sessions it lacks, after checking that the two sources
+# agree on the days they share.
+BINANCE_KLINES_URL = "https://data-api.binance.vision/api/v3/klines"
+BINANCE_MAX_BYTES = 1_000_000
+FRED_INDEX_SERIES = {"^GSPC": "SP500", "^IXIC": "NASDAQCOM", "^DJI": "DJIA"}
+BACKUP_AGREEMENT = {"crypto": 0.02, "index": 0.005}   # largest gap allowed on a shared day
+BACKUP_MAX_DAYS = 60                                  # older gaps are not patched
+
 # --- Daily briefing (Telegram) ---------------------------------------------------------
 TELEGRAM_API = "https://api.telegram.org/bot{token}/sendMessage"
 TELEGRAM_TIMEOUT = 10.0
@@ -650,6 +669,41 @@ def build_candles(history: pd.DataFrame, market: str, now_utc: datetime, early_c
     return candles
 
 
+def glitch_limit(rows: list[list[Any]], asset_class: str) -> float:
+    """The move beyond which a close is checked: the class's fixed size, or 8 robust daily sigmas."""
+    closes = [row[4] for row in rows[-253:] if is_finite_number(row[4]) and row[4] > 0]
+    moves = sorted(abs(math.log(after / before)) for before, after in zip(closes, closes[1:]))
+    floor = GLITCH_LIMIT.get(asset_class, GLITCH_LIMIT["equity"])
+    if len(moves) < 20:
+        return floor
+    middle = len(moves) // 2
+    median = moves[middle] if len(moves) % 2 else (moves[middle - 1] + moves[middle]) / 2
+    return max(floor, math.exp(GLITCH_SIGMAS * 1.4826 * median) - 1)
+
+
+def guard_glitches(rows: list[list[Any]], asset_class: str) -> tuple[list[list[Any]], list[str]]:
+    """Drop bad prints from ``[date, o, h, l, c, v]`` rows (oldest first), and hold back a last close
+    that moved too far for anything to confirm yet. Returns the rows kept and what was done, in words."""
+    if len(rows) < 3:
+        return rows, []
+    limit = glitch_limit(rows, asset_class)
+    notes: list[str] = []
+    kept = [rows[0]]
+    for index in range(1, len(rows) - 1):
+        before, close, after = kept[-1][4], rows[index][4], rows[index + 1][4]
+        jump, back, net = close / before - 1, after / close - 1, after / before - 1
+        if abs(jump) > limit and abs(back) > limit and (jump > 0) != (back > 0) and abs(net) < limit * GLITCH_REVERT:
+            notes.append(f"dropped the close of {rows[index][0]} ({close:g}, {jump:+.0%} and straight back)")
+            continue
+        kept.append(rows[index])
+    kept.append(rows[-1])
+    move = kept[-1][4] / kept[-2][4] - 1
+    if abs(move) > limit:
+        notes.append(f"held back the close of {kept[-1][0]} ({kept[-1][4]:g}, {move:+.1%}) until the next session confirms it")
+        kept = kept[:-1]
+    return kept, notes
+
+
 def split_history(rows: list[list[Any]]) -> tuple[list[list[Any]], list[list[Any]]]:
     """Split five years of completed sessions into recent candles and older closes.
 
@@ -930,14 +984,17 @@ def fetch_asset(entry: dict[str, Any], previous: dict[str, Any] | None, settings
         lambda: fetch_history(symbol, history_cfg["period"], history_cfg["interval"], settings.request_timeout),
         settings.max_retries, settings.retry_delay, deadline)
     half_days = getattr(settings, "early_closes", {}).get(entry["market"], frozenset())
-    candles, older = split_history(build_candles(history, entry["market"], now_utc, half_days))
+    rows, glitches = guard_glitches(build_candles(history, entry["market"], now_utc, half_days), asset_class)
+    for note in glitches:
+        warn(f"{symbol}: price guard {note}")
+    candles, older = split_history(rows)
     if len(candles) < MIN_CANDLES:
         raise FetchError(f"{symbol} has only {len(candles)} completed candles (minimum {MIN_CANDLES})")
     dividends = dividend_rows(history, candles[-1][0]) if pays_out else []
     last_close = candles[-1][4]
     dividend_yield = trailing_dividend_yield(history, last_close) if pays_out else None
 
-    status, status_note = "fresh", None
+    status, status_note = "fresh", ("Price guard: " + "; ".join(glitches) + ".") if glitches else None
     try:
         info = with_retry(f"{symbol} profile", lambda: fetch_info(ticker, symbol),
                           settings.max_retries, settings.retry_delay, deadline)
@@ -1838,9 +1895,10 @@ def build_regime(previous: dict[str, Any] | None, settings: argparse.Namespace, 
 # Macro stress (V5.0): volatility, credit and rates pillars
 # --------------------------------------------------------------------------- #
 
-def parse_fred_observations(data: bytes | str, series_id: str) -> list[tuple[str, float]]:
+def parse_fred_observations(data: bytes | str, series_id: str, levels: bool = False) -> list[tuple[str, float]]:
     """FRED's observations as ascending (date, fraction) pairs. Missing days (".") are skipped;
-    FRED's percent values are divided by 100. Raises FetchError if nothing usable is left."""
+    FRED's percent values are divided by 100. With ``levels`` (V6.0: index closes) the values are
+    kept as they are and must be positive. Raises FetchError if nothing usable is left."""
     try:
         payload = json.loads(data)
     except (TypeError, ValueError) as exc:
@@ -1856,9 +1914,15 @@ def parse_fred_observations(data: bytes | str, series_id: str) -> list[tuple[str
             value = float(row.get("value"))
         except (TypeError, ValueError):
             continue  # "." marks a day without a value
-        fraction = clean_number(value / 100, digits=6)
-        if fraction is None or abs(fraction) > STRESS_VALUE_BOUND:
-            continue
+        if levels:
+            fraction = clean_number(value)
+            if fraction is None or fraction <= 0:
+                continue
+            fraction = round_price(fraction)
+        else:
+            fraction = clean_number(value / 100, digits=6)
+            if fraction is None or abs(fraction) > STRESS_VALUE_BOUND:
+                continue
         if observations and row["date"] <= observations[-1][0]:
             raise FetchError(f"FRED {series_id}: observations are not in ascending date order")
         observations.append((row["date"], fraction))
@@ -1867,7 +1931,8 @@ def parse_fred_observations(data: bytes | str, series_id: str) -> list[tuple[str
     return observations
 
 
-def fred_observations(series_id: str, api_key: str, start: str, timeout: float, opener: Any = None) -> list[tuple[str, float]]:
+def fred_observations(series_id: str, api_key: str, start: str, timeout: float, opener: Any = None,
+                      levels: bool = False) -> list[tuple[str, float]]:
     """One FRED series from `start`. The key travels in the query string, so no error message
     carries the URL: only the series and the HTTP status or the exception's type."""
     query = urllib.parse.urlencode({"series_id": series_id, "api_key": api_key, "file_type": "json",
@@ -1878,7 +1943,97 @@ def fred_observations(series_id: str, api_key: str, start: str, timeout: float, 
         raise FetchError(f"FRED {series_id}: HTTP {exc.code}", rate_limited=exc.code == 429) from None
     except Exception as exc:  # noqa: BLE001
         raise FetchError(f"FRED {series_id}: {type(exc).__name__}") from None
-    return parse_fred_observations(data, series_id)
+    return parse_fred_observations(data, series_id, levels)
+
+
+# --------------------------------------------------------------------------- #
+# Backup prices (V6.0 checkpoint 3)
+# --------------------------------------------------------------------------- #
+
+def binance_candles(symbol: str, start: str, now_utc: datetime, timeout: float, opener: Any = None) -> list[list[Any]]:
+    """Daily ``[date, o, h, l, c, v]`` rows from Binance's public market data, from `start`, completed
+    UTC days only. Volume is the quote volume (USDT), like Yahoo's USD volume for coins."""
+    start_ms = int(datetime.fromisoformat(f"{start}T00:00:00+00:00").timestamp() * 1000)
+    query = urllib.parse.urlencode({"symbol": symbol, "interval": "1d", "startTime": start_ms, "limit": 1000})
+    try:
+        payload = json.loads(http_get(f"{BINANCE_KLINES_URL}?{query}", timeout, BINANCE_MAX_BYTES, opener))
+    except urllib.error.HTTPError as exc:
+        raise FetchError(f"Binance {symbol}: HTTP {exc.code}", rate_limited=exc.code in {418, 429}) from None
+    except Exception as exc:  # noqa: BLE001
+        raise FetchError(f"Binance {symbol}: {type(exc).__name__}") from None
+    if not isinstance(payload, list):
+        raise FetchError(f"Binance {symbol}: the response is not a list of candles")
+    today = now_utc.strftime("%Y-%m-%d")
+    rows: list[list[Any]] = []
+    for kline in payload:
+        if not isinstance(kline, list) or len(kline) < 8:
+            continue
+        day = datetime.fromtimestamp(int(kline[0]) / 1000, timezone.utc).strftime("%Y-%m-%d")
+        prices = [clean_number(value) for value in kline[1:5]]
+        if day >= today or any(price is None or price <= 0 for price in prices):
+            continue
+        open_, high, low, close = (round_price(price) for price in prices)
+        volume = clean_number(kline[7])
+        rows.append([day, open_, max(open_, high, low, close), min(open_, high, low, close), close,
+                     int(volume) if volume is not None and volume > 0 else 0])
+    if not rows:
+        raise FetchError(f"Binance {symbol}: no completed daily candles")
+    return rows
+
+
+def backup_rows(entry: dict[str, Any], start: str, now_utc: datetime, env: dict[str, str], timeout: float,
+                opener: Any = None) -> tuple[list[list[Any]], str] | None:
+    """Rows from the backup source for this asset, and the source's name; None when it has none."""
+    if entry["assetClass"] == "crypto" and entry.get("binanceSymbol"):
+        return binance_candles(entry["binanceSymbol"], start, now_utc, timeout, opener), f"Binance ({entry['binanceSymbol']}, in USDT)"
+    series = FRED_INDEX_SERIES.get(entry["ticker"])
+    key = (env.get("FRED_API_KEY") or "").strip()
+    if entry["assetClass"] == "index" and series and key:
+        closes = fred_observations(series, key, start, timeout, opener, levels=True)
+        return [[day, close, close, close, close, 0] for day, close in closes], f"FRED ({series}, closes only)"
+    return None
+
+
+def extend_with_backup(previous: dict[str, Any], entry: dict[str, Any], reason: str, now_utc: datetime,
+                       env: dict[str, str], timeout: float = 15, opener: Any = None) -> dict[str, Any] | None:
+    """The previous entry, carried over and extended with the sessions the backup source has after
+    its last candle. None when there is no backup source, nothing new, or the sources disagree."""
+    last = previous["candles"][-1][0]
+    if (now_utc.date() - date.fromisoformat(last)).days > BACKUP_MAX_DAYS:
+        return None
+    start = (date.fromisoformat(last) - timedelta(days=7)).isoformat()
+    try:
+        found = backup_rows(entry, start, now_utc, env, timeout, opener)
+    except FetchError as exc:
+        warn(f"{entry['ticker']}: the backup source failed too ({exc})")
+        return None
+    if found is None:
+        return None
+    rows, source = found
+    known = {row[0]: row[4] for row in previous["candles"]}
+    shared = [(known[row[0]], row[4]) for row in rows if row[0] in known]
+    gap = max((abs(new / old - 1) for old, new in shared), default=None)
+    if gap is None or gap > BACKUP_AGREEMENT.get(entry["assetClass"], 0.01):
+        warn(f"{entry['ticker']}: {source} was not used: "
+             + ("no day in common to check it against" if gap is None else f"it differs by {gap:.1%} on a day both sources have"))
+        return None
+    fresh = [row for row in rows if row[0] > last]
+    if not fresh:
+        return None
+    older = [[day, close, close, close, close, 0] for day, close in previous["history"]]
+    combined, glitches = guard_glitches(older + previous["candles"] + fresh, entry["assetClass"])
+    if combined[-1][0] <= last:
+        return None
+    candles, history = split_history(combined)
+    asset = carry_over(previous, entry, reason)
+    asset["candles"], asset["history"] = candles, history
+    asset["quote"] = {"lastClose": candles[-1][4], "previousClose": candles[-2][4], "asOf": candles[-1][0]}
+    added = sum(1 for row in candles if row[0] > last)
+    asset["statusNote"] = (f"Yahoo could not be reached ({reason[:80]}): {added} newer close{'s' if added != 1 else ''} to "
+                           f"{candles[-1][0]} came from {source}; everything else is carried over from the snapshot of {last}."
+                           + (f" Price guard: {'; '.join(glitches)}." if glitches else ""))
+    LOG.info("  %s: %d session(s) from %s", entry["ticker"], added, source)
+    return asset
 
 
 def window_change(observations: list[tuple[str, float]], window: int) -> tuple[float, str] | None:
@@ -2084,6 +2239,42 @@ def stress_summary(block: dict[str, Any]) -> str:
     flagged = [name for name in STRESS_PILLARS if block["pillars"][name]["flag"]]
     return (f"{block['state']} (x{block['multiplier']:.2f}), {block['flags']} of {block['active']} pillars flagged"
             f"{': ' + ', '.join(flagged) if flagged else ''} [{block['status']}]")
+
+
+def run_backfill(settings: argparse.Namespace, now: datetime | None = None, opener: Any = None) -> int:
+    """Entry point for --backfill (V6.0): extend the US indices that the fetch had to carry over with
+    FRED's closes. Its own workflow step, because it needs FRED_API_KEY and the fetch step must not
+    see it. Always exits 0, and writes only a snapshot that validates."""
+    key = (os.environ.get("FRED_API_KEY") or "").strip()
+    if not key:
+        LOG.info("backfill skipped: FRED_API_KEY is not set")
+        return 0
+    try:
+        snapshot = load_json(settings.output)
+        moment = now or datetime.now(timezone.utc)
+        patched = []
+        for position, asset in enumerate(snapshot["assets"]):
+            if (asset.get("status") != "stale" or asset.get("ticker") not in FRED_INDEX_SERIES
+                    or not str(asset.get("statusNote") or "").startswith("Carried over")):
+                continue
+            entry = {key_: asset.get(key_) for key_ in ("ticker", "assetClass", "market", "lotSize", "binanceSymbol")}
+            extended = extend_with_backup(asset, entry, "Yahoo failed in this run", moment, {"FRED_API_KEY": key},
+                                          settings.request_timeout, opener)
+            if extended is not None:
+                snapshot["assets"][position] = extended
+                patched.append(asset["ticker"])
+        if not patched:
+            LOG.info("backfill: nothing to patch")
+            return 0
+        errors = validate_snapshot(snapshot)
+        if errors:
+            warn(f"backfill not written: the patched snapshot failed validation ({errors[0]})")
+            return 0
+        write_snapshot(snapshot, settings.output)
+        LOG.info("backfill: patched %s with FRED closes", ", ".join(patched))
+    except Exception as exc:  # noqa: BLE001 - a backup must never block the run
+        warn(f"backfill skipped: {type(exc).__name__}")
+    return 0
 
 
 def run_stress(settings: argparse.Namespace) -> int:
@@ -4688,6 +4879,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="the hand-kept macro calendar (FOMC, CPI, market holidays) copied into the snapshot")
     parser.add_argument("--bot-context", action="store_true",
                         help="write data/bot_context.json, the agent-ready summary of the snapshot at --output, and exit")
+    parser.add_argument("--backfill", action="store_true",
+                        help="extend carried-over US indices in the snapshot at --output with FRED closes and exit "
+                             "(never fails; reads FRED_API_KEY)")
     parser.add_argument("--stress", action="store_true",
                         help="add macro.stress (the three-pillar macro regime) to the snapshot at --output and exit (never fails; "
                              "reads FRED_API_KEY, and without it uses the VIX pillar alone)")
@@ -4733,6 +4927,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_notify(settings)
     if settings.bot_context:
         return run_bot_context(settings)
+    if settings.backfill:
+        return run_backfill(settings)
     if settings.stress:
         return run_stress(settings)
 
@@ -4835,8 +5031,10 @@ def main(argv: list[str] | None = None) -> int:
             if previous_asset is None:
                 fail(f"{symbol}: no fresh data and no previous entry to keep ({failure})")
                 continue
-            warn(f"{symbol}: keeping the previous entry ({failure})")
-            asset = carry_over(previous_asset, entry, failure[:160])
+            asset = extend_with_backup(previous_asset, entry, failure[:160], now_utc, dict(os.environ), settings.request_timeout)
+            if asset is None:
+                warn(f"{symbol}: keeping the previous entry ({failure})")
+                asset = carry_over(previous_asset, entry, failure[:160])
         else:
             if asset["status"] != "fresh":
                 not_fresh.append(symbol)
