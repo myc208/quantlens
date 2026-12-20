@@ -11,4 +11,4 @@ yfinance>=1.8
 # Pinned: these define what the stored numbers mean. A different lexicon or model
 # version would silently change sentiment scores and forecasts between runs.
 vaderSentiment==3.3.2
-prophet==1.5.0
+prophet==1.6.0
