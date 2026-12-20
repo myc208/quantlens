@@ -209,6 +209,7 @@
     import * as alertStrip from '../src/ui/alertStrip.js';
     import * as sinceStrip from '../src/ui/sinceStrip.js';
     import * as newsView from '../src/ui/newsView.js';
+    import * as drawdowns from '../src/engines/drawdownEngine.js';
 
     /* ================================================================== */
     /* A minimal test harness: suite(), test(), expect(), skip()           */
@@ -5390,6 +5391,104 @@
           checked += 1;
         }
         expect(checked).toBeGreaterThan(10);
+      });
+    });
+
+    suite('five-year record: every earnings move and every big fall, checked by hand (V6.0)', () => {
+      const weekdaySeries = (start, closes) => {
+        const dates = [];
+        let time = Date.parse(`${start}T00:00:00Z`);
+        while (dates.length < closes.length) {
+          const day = new Date(time).getUTCDay();
+          if (day !== 0 && day !== 6) dates.push(new Date(time).toISOString().slice(0, 10));
+          time += 86400000;
+        }
+        return { dates, close: closes };
+      };
+      const eventsBlock = (overrides = {}) => ({
+        status: 'fresh', fetchedAt: '2026-11-21T22:30:00Z', note: null, nextEarnings: null, nextExDividend: null, earnings: [], ...overrides,
+      });
+      test('falls are measured from the closing high to the lowest close, and end back at the high', () => {
+        const dates = Array.from({ length: 10 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`);
+        const { episodes, deepest, current } = drawdowns.drawdownEpisodes(dates, [100, 110, 90, 80, 95, 111, 120, 100, 99, 105], 0.15);
+        expect(episodes.length).toBe(2);
+        expect(episodes[0]).toEqual({ peakDate: '2026-01-02', peak: 110, troughDate: '2026-01-04', trough: 80, depth: 80 / 110 - 1,
+          recoveryDate: '2026-01-06', toTrough: 2, toRecover: 2, sessions: 4, days: 4, ongoing: false });
+        expect(episodes[1].depth).toBeCloseTo(99 / 120 - 1, 1e-12);                 // −17.5%, still under way
+        expect([episodes[1].ongoing, episodes[1].recoveryDate, episodes[1].sessions]).toEqual([true, null, 3]);
+        expect(deepest.peakDate).toBe('2026-01-02');
+        expect(current).toEqual({ depth: 105 / 120 - 1, peakDate: '2026-01-07', peak: 120, sessions: 3 });
+        // A shallower fall is left out of the list but still counts for the deepest fall.
+        const small = drawdowns.drawdownEpisodes(dates.slice(0, 6), [100, 110, 100, 98, 105, 112], 0.15);
+        expect(small.episodes).toEqual([]);
+        expect(small.deepest.depth).toBeCloseTo(98 / 110 - 1, 1e-12);
+        expect(small.current.depth).toBe(0);
+      });
+      test('the metric: deepest fall, the threshold by asset class, the table and a caution while in a big fall', () => {
+        const closes = [];
+        for (let i = 0; i < 80; i += 1) closes.push(100 * (1 + 0.001 * i));
+        closes[30] = 70; closes[31] = 72;                                            // a −30% dip, back the next week
+        closes[79] = 80;                                                             // and a −20% fall at the end
+        const series = weekdaySeries('2026-01-05', closes);
+        const stock = drawdowns.analyzeDrawdowns({ ...makeAsset({ ticker: 'DD' }), assetClass: 'equity', longSeries: series }).metrics.drawdownHistory;
+        expect(tracer.validateTrace(stock)).toEqual([]);
+        expect(stock.value).toBeCloseTo(70 / closes[29] - 1, 1e-12);
+        expect([stock.meta.minDepth, stock.meta.count, stock.meta.recoveredCount]).toEqual([0.15, 2, 1]);
+        expect(stock.tone).toBe('caution');
+        expect(stock.meta.table.rows[0].ongoing).toBeTrue();                        // newest first
+        expect(stock.meta.table.rows[1].recoveryDate).toBe(series.dates[32]);
+        expect(stock.trace.interpretation.summary).toMatch(/fell 15% or more from a high 2 times, and got back to the high 1 of those times/);
+        const coin = drawdowns.analyzeDrawdowns({ ...makeAsset({ ticker: 'DC' }), assetClass: 'crypto', longSeries: series }).metrics.drawdownHistory;
+        expect([coin.meta.minDepth, coin.meta.count, coin.tone]).toEqual([0.30, 1, 'neutral']); // −20% is no big fall for a coin
+        const short = drawdowns.analyzeDrawdowns({ ...makeAsset({ ticker: 'DS' }), longSeries: weekdaySeries('2026-01-05', closes.slice(0, 30)) });
+        expect(short.metrics.drawdownHistory.naReason).toMatch(/At least 60 daily closes/);
+      });
+      test('every past earnings move is in a table, newest first, with its size against the typical move', () => {
+        const closes = [100];
+        const jumps = { 3: 0.10, 8: -0.20, 13: 0.05, 18: -0.04 };
+        for (let i = 1; i < 24; i += 1) closes.push(closes[i - 1] * (1 + (jumps[i] ?? 0.001)));
+        const series = weekdaySeries('2026-01-05', closes);
+        const releases = [18, 13, 8, 3].map((i) => ({ date: series.dates[i - 1], timing: 'after-close' }));
+        const asset = { ...makeAsset({ ticker: 'EV' }), longSeries: series, events: eventsBlock({ earnings: releases }) };
+        const move = eventsEngine.analyzeEvents(asset, { now: '2026-02-10' }).metrics.earningsMove;
+        const rows = move.meta.table.rows;
+        expect(rows.map((row) => row.date)).toEqual(releases.map((release) => release.date));
+        expect(rows.map((row) => Math.round(row.move * 1000) / 1000)).toEqual([-0.04, 0.05, -0.2, 0.1]);
+        expect(rows[2].scale).toBeCloseTo(0.2 / 0.075, 1e-9);                       // the −20% day was 2.7× the typical move
+        expect(rows[0].window).toBe(`${series.dates[17]} → ${series.dates[18]}`);
+        expect([move.meta.ups, move.meta.downs]).toEqual([2, 2]);
+        expect(move.meta.table.caption).toMatch(/4: 2 up, 2 down/);
+      });
+      test('a history table becomes CSV rows: ISO dates, percent figures, empty cells kept empty', () => {
+        const table = {
+          columns: [{ key: 'peakDate', label: 'High', unit: 'date' }, { key: 'depth', label: 'Fall', unit: 'pct' },
+            { key: 'recoveryDate', label: 'Back at the high', unit: 'date' }, { key: 'when', label: 'Timing', unit: 'text' }],
+          rows: [{ peakDate: '2026-01-07', depth: -0.175, recoveryDate: null, when: '=after close' }],
+        };
+        const rows = csvExport.tableCsvRows(table);
+        expect(rows).toEqual([['High', 'Fall (%)', 'Back at the high', 'Timing'], ['2026-01-07', -17.5, null, '=after close']]);
+        expect(csvExport.toCsv(rows)).toBe('\uFEFFHigh,Fall (%),Back at the high,Timing\r\n2026-01-07,-17.5,,\'=after close\r\n');
+      });
+      test('real snapshot: every asset\'s record traces, and each listed fall is a real high-to-low in its closes', async () => {
+        const snapshot = snapshotService.normaliseSnapshot(await rawSnapshot());
+        let falls = 0;
+        for (const asset of snapshot.assets) {
+          const metric = drawdowns.analyzeDrawdowns(asset).metrics.drawdownHistory;
+          expect(tracer.validateTrace(metric)).toEqual([]);
+          if (metric.status !== 'ok') continue;
+          const series = asset.longSeries ?? asset.series;
+          const at = (day) => series.close[series.dates.indexOf(day)];
+          for (const fall of metric.meta.episodes) {
+            expect(fall.depth).toBeAtMost(-metric.meta.minDepth + 1e-12);
+            expect(fall.depth).toBeCloseTo(at(fall.troughDate) / at(fall.peakDate) - 1, 1e-12);
+            if (!fall.ongoing) expect(at(fall.recoveryDate)).toBeGreaterThan(at(fall.peakDate) - 1e-9);
+            falls += 1;
+          }
+          expect(metric.value).toBeAtMost(0);
+          const move = eventsEngine.analyzeEvents(asset, { now: snapshot.generatedAt }).metrics.earningsMove;
+          if (move.status === 'ok') expect(move.meta.table.rows.length).toBe(move.meta.count);
+        }
+        expect(falls).toBeGreaterThan(10);
       });
     });
 

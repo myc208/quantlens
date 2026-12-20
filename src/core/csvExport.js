@@ -41,6 +41,21 @@ export function metricCell(metric) {
   return metric.unit === 'pct' ? metric.value * 100 : metric.value;
 }
 
+/**
+ * V6.0: a metric's history table (meta.table: { columns, rows }) as CSV rows. Dates stay ISO,
+ * percentages become percent figures with "(%)" in the header, and an empty cell stays empty.
+ */
+export function tableCsvRows(table) {
+  const columns = table && Array.isArray(table.columns) ? table.columns : [];
+  const header = columns.map((column) => (column.unit === 'pct' ? `${column.label} (%)` : column.label));
+  const rows = (table && Array.isArray(table.rows) ? table.rows : []).map((row) => columns.map((column) => {
+    const value = row[column.key];
+    if (value === null || value === undefined) return null;
+    return column.unit === 'pct' && isNum(value) ? value * 100 : value;
+  }));
+  return [header, ...rows];
+}
+
 /** Hand the text to the browser as a download. Returns the file name. */
 export function downloadCsv(filename, text, { doc = document, urls = URL } = {}) {
   const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });

@@ -83,6 +83,14 @@ const SECTIONS = Object.freeze([
     ],
   },
   {
+    id: 'record',
+    title: 'Five-year record',
+    note: 'Every stored close (up to five years), whatever the time range',
+    rows: [
+      { id: 'drawdownHistory' },
+    ],
+  },
+  {
     id: 'risk',
     title: 'Risk',
     note: (range) => `From the actual returns of the last ${range.label}: no bell-curve assumption`,
@@ -411,7 +419,12 @@ export function mountComparisonMatrix(root, app) {
         return sub(`${when} · ${timing} · ${scope}`);
       }
       case 'earningsMove':
-        return sub(`Worst ${h.signedPercent(meta.worst, 1)} · ${h.formatNumber(meta.ratio, 1)}× a normal day · ${meta.count} releases`);
+        return sub(`Worst ${h.signedPercent(meta.worst, 1)} · ${h.formatNumber(meta.ratio, 1)}× a normal day · ${meta.count} releases (${meta.ups} up)`);
+      case 'drawdownHistory': {
+        const now = meta.current && meta.current.depth < 0 ? `now ${h.formatPercent(-meta.current.depth, 1)} below its high` : 'at its high';
+        const back = isNum(meta.typicalBack) ? ` · typically ${Math.round(meta.typicalBack)} sessions back` : '';
+        return sub(`${meta.count} fall${meta.count === 1 ? '' : 's'} of ${h.formatPercent(meta.minDepth, 0)}+${back} · ${now}`);
+      }
       case 'scoreBacktest': {
         const word = meta.meaningful ? (metric.value > 0 ? 'a modest edge' : 'pointed the wrong way') : 'no reliable edge';
         return sub(`Top third ${h.signedPercent(meta.top.mean, 1)} · bottom third ${h.signedPercent(meta.bottom.mean, 1)} (${meta.horizon} sessions) · ${word} · ${meta.n} days`);

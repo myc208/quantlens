@@ -655,6 +655,13 @@ const ENTRIES = {
     healthy: 'Under about three ordinary days\' worth of movement.',
     risky: 'Three times an ordinary day or more, or a worst fall larger than your stop distance.',
   },
+  drawdownHistory: {
+    term: 'Big falls and recoveries',
+    what: 'Every fall from a closing high in the stored history (up to five years) at least as deep as the threshold for its kind of asset (15% for a stock, 10% for a fund or index, 30% for a coin): how deep it went, how many sessions it fell for, and when the price closed back at the old high.',
+    why: 'A stop, a position size and your own patience all meet the same question: how far has this fallen before, and how long did the way back take? A fall that took a year to recover asks for a different plan from one that took a month.',
+    healthy: 'Falls that were recovered, in a time you could have sat through.',
+    risky: 'Deep falls that took a year or more to recover, or a fall still under way as deep as the ones listed.',
+  },
   nextExDividend: {
     term: 'Next ex-dividend date',
     what: 'The next date the shares trade without the coming dividend, from Yahoo when it lists one, otherwise estimated from the usual gap between payments, and the price drop it implies.',

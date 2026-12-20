@@ -4103,3 +4103,64 @@ th[aria-sort="ascending"] .board__sort::after {
 .table-scroll {
   overflow-x: auto;
 }
+
+/* ---------------- History tables in the derivation (V6.0) ---------------- */
+
+.history-table__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.history-table__head > h3 {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.history-table__scroll {
+  max-height: 22rem;
+  overflow: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-table th,
+.history-table td {
+  padding: 5px var(--space-2);
+  border-top: 1px solid var(--hairline);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.history-table thead th {
+  position: sticky;
+  top: 0;
+  border-top: 0;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.history-table th:first-child,
+.history-table td:first-child,
+.history-table__text {
+  text-align: left;
+}
+
+.history-table__empty,
+.history-table__note {
+  color: var(--text-muted);
+}

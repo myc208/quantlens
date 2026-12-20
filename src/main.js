@@ -41,6 +41,7 @@ import { analyzeEvents, gapRisk } from './engines/eventEngine.js';
 import { analyzeRegime, describeRegime } from './engines/regimeEngine.js';
 import { analyzeFactors, benchmarkFor } from './engines/factorEngine.js';
 import { analyzeLiquidity } from './engines/liquidityEngine.js';
+import { analyzeDrawdowns } from './engines/drawdownEngine.js';
 import { analyzeMacro, describeMacro, holidaysFor } from './engines/macroCalendarEngine.js';
 import { analyzeFundamentals } from './engines/fundamentalEngine.js';
 import { analyzeCorrelation, CORR_CONFIG } from './engines/correlationEngine.js';
@@ -109,7 +110,7 @@ const TONE_WORDS = { healthy: 'healthy', neutral: 'neutral', caution: 'caution',
 const MULTIPLE_IDS = new Set(['evEbitda', 'trailingPE', 'forwardPE', 'priceToBook', 'debtToEquity']);
 const FINE_PERCENT_IDS = new Set(['spreadEstimate', 'rangeSpread', 'volumeShare']);
 // Changes read better with an explicit sign: "+4.2%" cannot be mistaken for a level.
-const SIGNED_IDS = new Set(['periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord', 'radarRecord']);
+const SIGNED_IDS = new Set(['drawdownHistory', 'periodReturn', 'forecast30d', 'portfolioReturn', 'maxDrawdown', 'relativeStrength1m', 'relativeStrength3m', 'regimeRecord', 'radarRecord']);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
@@ -282,10 +283,12 @@ function analyseAsset(asset, fxRate, now, holidays = null, snapshot = null) {
   const events = analyzeEvents(asset, { now, holidays });
   // Liquidity from the last 20 sessions: volume, traded value, Amihud and the tick-floor spread.
   const liquidity = analyzeLiquidity(asset, { fxRate });
+  // V6.0: every big fall from a high in the stored history, and how long the way back took.
+  const drawdowns = analyzeDrawdowns(asset);
   // The Decision Radar (V5.0): health tier, dividend trap and two-stage stops, from the same
   // engine the Telegram bot's export runs, so the site and the bot quote identical numbers.
   const radar = analyzeRadar(asset, { benchmark: snapshot ? radarBenchmark(asset, snapshot) : null, stress: stressAnalysis, events: events.metrics });
-  return { asset, technical, fundamental, sentiment, forecast, events, liquidity, radar };
+  return { asset, technical, fundamental, sentiment, forecast, events, liquidity, radar, drawdowns };
 }
 
 /** ticker -> trend regime label (Uptrend, Extended, Pullback, Recovering, Downtrend) or null. */
@@ -788,7 +791,7 @@ function traceIndex(ticker) {
   const cached = indexCache.get(cacheKey);
   if (cached && cached.parts.every((part, position) => part === parts[position])) return cached.index;
   const index = buildTraceIndex(
-    analysis ? [analysis.technical.metrics, analysis.fundamental.metrics, analysis.sentiment.metrics, analysis.forecast.metrics, analysis.events.metrics, analysis.liquidity.metrics, analysis.radar.metrics] : null,
+    analysis ? [analysis.technical.metrics, analysis.fundamental.metrics, analysis.sentiment.metrics, analysis.forecast.metrics, analysis.events.metrics, analysis.liquidity.metrics, analysis.radar.metrics, analysis.drawdowns.metrics] : null,
     view ? view.metrics : null,
     view ? view.risk.metrics : null,
     view ? view.factors.metrics : null,
