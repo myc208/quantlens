@@ -5086,7 +5086,9 @@
         const { summary } = radarRecord.radarRecordWatchlist({ assets: snapshot.assets, benchmarks: snapshot.benchmarks });
         expect(context.radarRecord.assets).toBe(summary.assets);
         expect(context.radarRecord.tiers['Dead Money'].days).toBe(summary.tiers['Dead Money'].count);
-        expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(4)), 1e-6);
+        // bot_context.mjs writes this share with round()'s default of six significant figures (0.251533), not
+        // the four that its stop distances use: compare at the precision the export actually writes.
+        expect(context.radarRecord.stops.medium.hitShare).toBeCloseTo(Number(summary.stops.medium.hitShare.toPrecision(6)), 1e-6);
       });
     });
 
