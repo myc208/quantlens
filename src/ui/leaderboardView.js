@@ -21,6 +21,10 @@
  * comparison matrix. The table shows as many columns as its own width allows
  * (CSS container queries, three tiers); the rest fold into a details row
  * opened with the "+" button, so nothing is ever cut off or scrolled sideways.
+ * V6.0: the tiers' widths assume typical font metrics, so after each render and
+ * on each resize the table is also measured (fit()): one wider than the view
+ * holds back its widest tier, then the next, then lets its headings wrap, and
+ * only as a last resort scrolls inside the view. The page never scrolls sideways.
  *
  * sortRows is a pure function so the ordering rules can be unit-tested.
  *
@@ -291,6 +295,40 @@ export function mountLeaderboardView(root, app) {
     }
   }
 
+  /* Held back, in order, while the table is wider than the view: the C tier, the B tier, then
+   * tighter headings and padding, then a scroll inside the view. The container queries choose the
+   * tiers by width alone; a wider font (Linux's DejaVu Sans, a larger default text size) can need
+   * more room than they allow for, and the page must never scroll sideways. */
+  const FIT_STEPS = [['cap', 'b'], ['cap', 'a'], ['squeeze', 'tight'], ['squeeze', 'scroll']];
+
+  function fit() {
+    delete root.dataset.cap;
+    delete root.dataset.squeeze;
+    const table = root.querySelector('.board');
+    if (!table || !root.clientWidth) return;
+    const style = getComputedStyle(root);
+    const room = root.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    for (const [key, value] of FIT_STEPS) {
+      if (table.getBoundingClientRect().width <= room + 0.5) return;
+      root.dataset[key] = value;
+    }
+  }
+
+  // Refit when the view's width changes (a rotated phone, the screener opened, the drawer). The
+  // refit waits a frame so its own height change is not reported back inside the same callback.
+  let fittedWidth = -1;
+  let fitFrame = 0;
+  const fitObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((entries) => {
+      const width = Math.round(entries[entries.length - 1].contentRect.width);
+      if (width === fittedWidth) return;
+      fittedWidth = width;
+      cancelAnimationFrame(fitFrame);
+      fitFrame = requestAnimationFrame(fit);
+    })
+    : null;
+  if (fitObserver) fitObserver.observe(root);
+
   function markCurrent() {
     const { drawer } = store.getState();
     for (const cell of root.querySelectorAll('[aria-current="true"]')) cell.removeAttribute('aria-current');
@@ -408,6 +446,7 @@ export function mountLeaderboardView(root, app) {
         ${table}`;
     });
     markCurrent();
+    fit();
   }
 
   function renderIfVisible() {
@@ -501,6 +540,8 @@ export function mountLeaderboardView(root, app) {
   return {
     destroy() {
       clearTimeout(liveTimer);
+      cancelAnimationFrame(fitFrame);
+      if (fitObserver) fitObserver.disconnect();
     },
   };
 }

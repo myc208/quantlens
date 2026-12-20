@@ -46,7 +46,7 @@ flowchart LR
   D --> REF
   P --> TEST["test"]
   PR --> TEST
-  REF --> FRED["FRED stress pillars, never blocks"] --> V["validate snapshot"] --> BCX["agent context, never blocks"] --> G1["Gate 1: 309 pipeline unit tests"] --> G2["Gate 2: 444 browser tests in headless Chrome"] --> C["commit snapshot and context"]
+  REF --> FRED["FRED stress pillars, never blocks"] --> V["validate snapshot"] --> BCX["agent context, never blocks"] --> G1["Gate 1: 309 pipeline unit tests"] --> G2["Gate 2: 448 browser tests in headless Chrome"] --> C["commit snapshot and context"]
   C --> TG["Telegram briefing, always runs, never fails the job"]
   V -.->|"any failure"| TG
   TEST --> V2["validate, Gate 1, Gate 2"]
@@ -88,7 +88,7 @@ Other properties:
 
 Two suites run in CI as deployment gates, and a third covers the Telegram agent.
 
-**`tests/engines.test.html`: 444 tests in 69 suites**, a zero-dependency test page. Open it in a browser and it runs in about fifteen seconds, reporting through the page, the tab title and a small report object that the headless runner collects.
+**`tests/engines.test.html`: 448 tests in 69 suites**, a zero-dependency test page. Open it in a browser and it runs in about fifteen seconds, reporting through the page, the tab title and a small report object that the headless runner collects.
 
 **`scripts/test_*.py`: 309 tests** of the Python side in nine files, standard-library `unittest`, with no network: every provider (Yahoo, Binance, FRED, GitHub, Telegram, Gemini, the calendar sources) is faked.
 
@@ -111,7 +111,7 @@ Every formula is verified against an independent source of truth:
 | **Concurrency** | The job runner with a fake worker whose replies arrive out of order: the stale reply is dropped, queued requests coalesce, a timeout surfaces as an error, and the main-thread fallback gives identical results |
 | **Failure injection** | Corrupted candles, `NaN` strings, a wrong schema version, malformed history, dividends, events, news and forecast blocks, HTTP errors, invalid JSON, timeouts, a dead WebSocket, a missing MAS table, a Telegram chat that rejects the message while others accept it |
 | **Secrets** | The bot token and every chat id are absent from every log line, in every failure path, with one recipient or several |
-| **The real site at three widths** (V6.0) | Every view at 375, 768 and 1280 px: rendered, nothing wider than the screen, no script error; a derivation opened and closed on a phone |
+| **The real site at three widths** (V6.0) | Every view at 375, 768 and 1280 px: rendered, nothing wider than the screen, no script error; a derivation opened and closed on a phone; the leaderboard with text 5% and 50% wider than the machine's fonts (letter-spacing, so the result does not depend on the fonts installed), and after a resize |
 | **Pure view helpers** | Command-palette ranking (title over keyword, every word must match), leaderboard ordering (missing values last in both directions, ties broken by 3-month relative strength; in the radar set Healthy first and then by score, traps first, the tightest stop first), and rounding a suggested mix to whole percentages that total 100 |
 
 The suite also asserts architectural promises: the default view has an empty query string, account size is never serialised, an old `verdict=` link is ignored safely, no trace of any asset mentions BUY, HOLD or SELL, and the page writes nothing to browser storage.

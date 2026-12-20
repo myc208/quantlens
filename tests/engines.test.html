@@ -5456,6 +5456,70 @@
         });
       }
 
+      // Fonts differ by machine: CI's Linux Chrome draws the same text about 7% wider than Windows did, and the
+      // leaderboard's container-query widths alone let it widen the page. Letter-spacing on every element widens
+      // the text by the same amount on any machine, so these tests do not depend on the fonts installed.
+      async function leaderboardWithWideText(width, spacing) {
+        const site = await openSite(width, '?p=AMD:40,D05.SI:35,BTC-USD:25');
+        const style = site.doc.createElement('style');
+        style.textContent = `*, *::before, *::after { letter-spacing: ${spacing} !important; }`;
+        site.doc.head.appendChild(style);
+        site.doc.getElementById('tab-leaderboard').click();
+        await settle(site.win);
+        await pause(60);
+        return { ...site, board: site.doc.getElementById('leaderboard') };
+      }
+
+      for (const width of [375, 1280]) {
+        test(`${width}px with wider text than this machine's fonts: the leaderboard holds columns back, and the page still fits`, async () => {
+          const site = await leaderboardWithWideText(width, '0.05em');
+          try {
+            expect(overflow(site.doc, width)).toBeAtMost(0);
+            expect(site.board.dataset.cap).toBe('a');                         // only the A tier is left
+            expect(site.board.querySelector('.board .col-x').offsetWidth).toBeGreaterThan(0);   // with "+" for the rest
+            if (width === 1280) expect(site.board.dataset.squeeze ?? 'none').toBe('none');      // holding columns back was enough
+            expect(site.errors).toEqual([]);
+          } finally {
+            site.frame.remove();
+          }
+        });
+      }
+
+      test('375px with far wider text: as a last resort the table scrolls inside the view, never the page', async () => {
+        const site = await leaderboardWithWideText(375, '0.5em');
+        try {
+          expect(site.board.dataset.squeeze).toBe('scroll');
+          expect(getComputedStyle(site.board).overflowX).toBe('auto');
+          expect(overflow(site.doc, 375)).toBeAtMost(0);
+          expect(site.errors).toEqual([]);
+        } finally {
+          site.frame.remove();
+        }
+      });
+
+      test('the leaderboard measures itself again when the window is resized', async () => {
+        const site = await openSite(1280, '?view=leaderboard');
+        try {
+          const board = site.doc.getElementById('leaderboard');
+          const shown = () => [...board.querySelectorAll('.board thead th')].filter((th) => th.offsetWidth > 0).length;
+          await settle(site.win);
+          const wide = shown();
+          site.frame.style.width = '375px';
+          await pause(120);
+          await settle(site.win);
+          expect(shown()).toBeAtMost(wide);
+          expect(overflow(site.doc, 375)).toBeAtMost(0);
+          site.frame.style.width = '1280px';
+          await pause(120);
+          await settle(site.win);
+          expect(shown()).toBe(wide);
+          expect(overflow(site.doc, 1280)).toBeAtMost(0);
+          expect(site.errors).toEqual([]);   // no ResizeObserver loop warning either
+        } finally {
+          site.frame.remove();
+        }
+      });
+
       test('375px: a metric\'s derivation opens as a sheet that fits the screen, and closes again', async () => {
         const site = await openSite(375, '?view=compare');
         try {

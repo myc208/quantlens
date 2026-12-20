@@ -3678,6 +3678,10 @@ th[aria-sort="ascending"] .board__sort::after {
  * The Decision Radar set (V5.2): A asset, tier, medium stop; B score, dividend trap, yield,
  * trend; C RS 3M, short and long stops.
  * Columns that do not fit are listed in the row's details, opened with "+".
+ * V6.0: the widths above assume typical font metrics. The view also measures the table
+ * (leaderboardView.js, fit()) and, while it is wider than the view, sets data-cap="b" (no C
+ * tier), then data-cap="a" (no B tier either), then data-squeeze="tight" (headings wrap, less
+ * padding), and last data-squeeze="scroll" (the table scrolls inside the view, never the page).
  */
 #leaderboard {
   container: board / inline-size;
@@ -3726,25 +3730,52 @@ th[aria-sort="ascending"] .board__sort::after {
 }
 
 @container board (min-width: 920px) {
-  .board .col-b {
+  #leaderboard:not([data-cap="a"]) .board .col-b {
     display: table-cell;
   }
 
-  .board__details .det-b {
+  #leaderboard:not([data-cap="a"]) .board__details .det-b {
     display: none;
   }
 }
 
 @container board (min-width: 1200px) {
-  .board .col-c {
+  #leaderboard:not([data-cap]) .board .col-c {
     display: table-cell;
   }
 
   /* Everything fits: no expander and no details rows. */
-  .board .col-x,
-  .board .board__details {
+  #leaderboard:not([data-cap]) .board .col-x,
+  #leaderboard:not([data-cap]) .board .board__details {
     display: none;
   }
+}
+
+/* Still too wide with the A tier alone (a narrow phone with a wide font). */
+#leaderboard[data-squeeze] .board .board__sort,
+#leaderboard[data-squeeze] .board .board__heading {
+  padding-inline: 3px;
+  white-space: normal;
+}
+
+#leaderboard[data-squeeze] .board .cell {
+  padding-inline: 3px;
+}
+
+#leaderboard[data-squeeze] .board .board__asset {
+  padding-inline: 6px 3px;
+}
+
+#leaderboard[data-squeeze] .board .board__name {
+  max-width: 60px;
+}
+
+#leaderboard[data-squeeze] .board .badge--trend {
+  padding-inline: 4px;
+}
+
+#leaderboard[data-squeeze="scroll"] {
+  overflow-x: auto;
 }
 
 @container board (max-width: 520px) {
