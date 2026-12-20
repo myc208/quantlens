@@ -1,6 +1,7 @@
 name: Worker tests
 
-# The Telegram agent in worker/ (a Cloudflare Worker, deployed by hand with wrangler).
+# The Telegram agent in worker/ (a Cloudflare Worker; worker-deploy.yml deploys it from main when
+# CLOUDFLARE_API_TOKEN is set, otherwise it is deployed by hand with wrangler).
 # Its tests need only Node: Telegram, GitHub Pages and Gemini are all faked, and no secret
 # is used. They run against a frozen copy of bot_context.json and against the committed
 # data/bot_context.json, so a change to the export that would break a reply shows up here.
