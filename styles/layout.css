@@ -126,6 +126,9 @@ select {
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  /* The containing block of the ticks' screen-reader labels (position: absolute): without it they
+     escape this strip's clipping and widen the whole page past a phone's screen (V6.0). */
+  position: relative;
 }
 
 .telemetry__strip::-webkit-scrollbar {

@@ -242,11 +242,30 @@ function buildEarningsMove(asset, events) {
   for (let i = 1; i < series.close.length; i += 1) daily.push(Math.abs(series.close[i] / series.close[i - 1] - 1));
   const normalDay = median(daily);
   const ratio = safeDiv(typical, normalDay);
+  // V6.0: every release in the stored history, newest first, for the table in the derivation.
+  const rows = [...reactions].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((r) => ({
+    date: r.date, when: TIMING_WORDS[r.timing] ?? r.timing, window: `${r.baseDate} → ${r.reactionDate}`, move: r.move,
+    scale: typical > 0 ? Math.abs(r.move) / typical : null,
+  }));
+  const ups = reactions.filter((r) => r.move > 0).length;
   return traced({
     id, label, value: typical, unit: 'pct', tone: isNum(ratio) && ratio >= 3 ? 'caution' : 'neutral',
     meta: {
       count: reactions.length, typical, worst: worst.move, worstDate: worst.date, best: best.move, bestDate: best.date,
       normalDay, ratio, moves: reactions.map((r) => ({ date: r.date, timing: r.timing, move: r.move })),
+      ups, downs: reactions.length - ups,
+      table: {
+        caption: `Every release in the stored history (${reactions.length}: ${ups} up, ${reactions.length - ups} down), newest first`,
+        columns: [
+          { key: 'date', label: 'Release', unit: 'date' },
+          { key: 'when', label: 'Timing', unit: 'text' },
+          { key: 'window', label: 'Closes compared', unit: 'text' },
+          { key: 'move', label: 'Move', unit: 'pct' },
+          { key: 'scale', label: '× typical', unit: 'ratio' },
+        ],
+        rows,
+        filename: 'earnings-moves',
+      },
     },
     formula,
     rawInputs: reactions.slice(0, 12).map((r) => input(`Release ${r.date} (${TIMING_WORDS[r.timing] ?? r.timing})`, r.move, 'fraction', `${r.baseDate} → ${r.reactionDate}`, r.reactionDate)),

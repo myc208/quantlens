@@ -1,4 +1,4 @@
-# QuantLens Telegram agent (V4.2, with V5.2's track record and answer check)
+# QuantLens Telegram agent (with QuantLens V6.0's news, alerts, comparisons, portfolios, status and buttons)
 
 A Telegram bot you can ask about the QuantLens watchlist. It answers only from `data/bot_context.json`, the summary the daily pipeline publishes on GitHub Pages, so every number it gives can be checked on the site.
 
@@ -8,6 +8,8 @@ A Telegram bot you can ask about the QuantLens watchlist. It answers only from `
 - **V4.1 adds QuantLens V5.0's Decision Radar:** the three-pillar macro regime, each asset's health tier and dividend-trap check, and two-stage stops for three holding horizons. The site's own engines compute all of it in the daily pipeline; the bot and Gemini only quote it.
 - **Zero cost, stateless.** It runs on Cloudflare Workers' free plan and Gemini's free tier. It stores nothing: no database, no KV, no conversation history.
 - **Separate from the site.** Nothing in `worker/` is used by the daily pipeline or the Pages site. Deleting the Worker changes nothing else, and the daily briefing keeps working.
+
+- **V6.0 adds** `/news AMD` (the latest stories with links, and what the alert rules made of each), `/alerts` (the major-news and market-shock alerts of the last 7 days), `/compare AMD MU`, `/portfolio D05 40 BRK-B 30 BTC 30`, `/status` (is the data fresh, did the jobs run), and buttons under `/check` and `/details`. Headlines are quoted, never given to Gemini. It deploys itself from `main` once a Cloudflare token is in the repository's secrets.
 
 > Not financial advice. The bot describes the published snapshot; it does not recommend trades, predict prices or quote live data.
 
@@ -35,6 +37,12 @@ A Telegram bot you can ask about the QuantLens watchlist. It answers only from `
 | `/triggers` | What fired in the latest snapshot under the daily briefing's rules (big moves, trend flips, Dead Money crossings, a change of macro regime, the VIX curve, FOMC or CPI within 48 hours, earnings, tone shifts, with which way the tone moved), or "a quiet day". |
 | `/rotation` | The groups leading and lagging the S&P 500 in USD, named in words, strongest first. |
 | `/upcoming` | The next 30 days and what each event means for a holder: FOMC, CPI, market closures and half days, earnings (with the typical and worst past move), ex-dividend dates. |
+| `/compare <ticker> <ticker> [ticker]` | V6.0. Two or three assets side by side in plain words, one row per question (the last close, which way it is heading, the health check, against its benchmark, the past year, how far below its high, how much it swings, a rough day, the two scores and more), each asset's answer on the row, then three plain sentences on the clearest differences. Nothing is ranked as better to own. |
+| `/portfolio <ticker> <weight> …` | V6.0. Up to eight holdings, weights scaled to 100%, through the site's own portfolio engine: the tier mix, the dividend-trap share, the sum of the medium stops at their weights, each holding's beta. `/portfolio` alone reads the Worker secret `QUANTLENS_HOLDINGS`, **in a private chat with the bot only**; in a group it says so and shows nothing. |
+| `/news [ticker]` | V6.0. With a ticker: its latest stories, newest first, each with the outlet, the age, the tone, the link and what the alert rules made of it (an alert was sent, the rules are watching it, the second check stopped it). Alone: the alerts and the watched stories across the watchlist, then the newest story for each asset in the last 24 hours. Read from the hourly `news.json` (`NEWS_URL`); falls back to the daily snapshot's headlines. |
+| `/alerts` | V6.0. The major-news and market-shock alerts of the last 7 days, newest first, with their evidence (`ALERTS_URL`). |
+| `/status` | V6.0. How old the data is and which readings are stale, the news watch's last scan, the latest run of each scheduled job (from GitHub's public Actions API for `GITHUB_REPO`, no token), and whether questions and the holdings list are set up (on or off, never a value). |
+| Buttons | V6.0. Under `/check`: *Exact figures*, *News* and *Open on site*; under `/details`: *Plain English*, *News* and *Open on site*. A press is answered exactly as the typed command, in the same chat, under the same allowlist. They need `callback_query` in the webhook's `allowed_updates` (step 5). |
 | `/start`, `/help` | What the bot does. |
 | anything else | A plain-English answer from Gemini (see below). Reply to one of the bot's messages to ask a follow-up about it. |
 
@@ -135,7 +143,7 @@ The tiers keep the site's names, Healthy, Neutral and Weakest · Dead Money, and
 
 - **Only Telegram can talk to it.** `setWebhook` is given a random `secret_token`; Telegram sends it on every request in the `X-Telegram-Bot-Api-Secret-Token` header, and the Worker compares it in constant time. Without it: `401` and nothing else happens.
 - **Only your chats get answers.** `TELEGRAM_CHAT_ID` lists the chats allowed to use the bot (ids, or `@channel` names), the same format as the daily briefing's secret. A message from any other chat is acknowledged and ignored: no reply, no data fetched, no model call. In an allowed group, every member can ask.
-- **Secrets stay secrets.** The four secrets are Cloudflare Worker secrets, never in `wrangler.toml` or the repository. The Gemini key travels in a header, never in a URL.
+- **Secrets stay secrets.** The four secrets (five with the optional `QUANTLENS_HOLDINGS`) are Cloudflare Worker secrets, never in `wrangler.toml` or the repository. The Gemini key travels in a header, never in a URL.
 - **Logs say what happened, not who or what.** One JSON line per message, for example `{"event":"command","command":"check","data":"ok","outcome":"sent"}`. Never a token, a chat id or the text of a message; tests check every failure path for it.
 - **Telegram gets its `200` at once.** The reply is prepared afterwards (`ctx.waitUntil`), so a slow answer never makes Telegram deliver the same message twice.
 - **What leaves Cloudflare.** The snapshot comes from GitHub Pages. A plain-English question, with the digest of the public snapshot, goes to Google's Gemini API. On the free tier, Google's terms allow it to use what is sent to improve its products, and people may review it ([Gemini API terms](https://ai.google.dev/gemini-api/terms)), so put nothing personal in a question. Slash commands never reach Google.
@@ -204,6 +212,12 @@ printf %s "$SECRET" | npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 
 `TELEGRAM_CHAT_ID` takes one id or several separated by commas, such as `123456789, -1001234567890`. Secrets take effect at once, with no redeploy.
 
+Optional (V6.0), for `/portfolio` alone: your holdings in the same format as the repository secret of the same name (`D05.SI 40 @45.10 2026-06-01, BRK-B 30, BTC-USD 30`). It is read only in a private chat with the bot, never written to a log.
+
+```powershell
+npx wrangler secret put QUANTLENS_HOLDINGS
+```
+
 ### 5. Point Telegram at the Worker
 
 With `$token` (or `$TOKEN`) and `$secret` (or `$SECRET`) still set, and your subdomain filled in:
@@ -212,7 +226,7 @@ With `$token` (or `$TOKEN`) and `$secret` (or `$SECRET`) still set, and your sub
 $body = @{
   url                  = 'https://quantlens-bot.<your-subdomain>.workers.dev/webhook'
   secret_token         = $secret
-  allowed_updates      = @('message')
+  allowed_updates      = @('message', 'callback_query')
   drop_pending_updates = $true
 } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebhook" -ContentType 'application/json' -Body $body
@@ -220,10 +234,12 @@ Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebho
 
 ```bash
 curl -s "https://api.telegram.org/bot$TOKEN/setWebhook" -H 'content-type: application/json' \
-  -d "{\"url\":\"https://quantlens-bot.<your-subdomain>.workers.dev/webhook\",\"secret_token\":\"$SECRET\",\"allowed_updates\":[\"message\"],\"drop_pending_updates\":true}"
+  -d "{\"url\":\"https://quantlens-bot.<your-subdomain>.workers.dev/webhook\",\"secret_token\":\"$SECRET\",\"allowed_updates\":[\"message\",\"callback_query\"],\"drop_pending_updates\":true}"
 ```
 
-Telegram answers `Webhook was set`. `allowed_updates` keeps edits, reactions and joins away from the Worker; `drop_pending_updates` discards messages sent before the bot was ready. Add `channel_post` to `allowed_updates` only if you want to ask from inside a channel.
+Telegram answers `Webhook was set`. `allowed_updates` lets messages and button presses (`callback_query`, V6.0) through and keeps edits, reactions and joins away from the Worker; `drop_pending_updates` discards messages sent before the bot was ready. Add `channel_post` to `allowed_updates` only if you want to ask from inside a channel.
+
+**Upgrading to V6.0?** A webhook set before V6.0 passes messages only, so the buttons appear but do nothing. Run this step once more, with your existing webhook secret. If you no longer have it, make a new one and put it first (step 4, `TELEGRAM_WEBHOOK_SECRET`), then run this step with it.
 
 Check it:
 
@@ -250,6 +266,11 @@ $menu = @{ commands = @(
   @{ command = 'triggers'; description = 'What fired in the latest snapshot' },
   @{ command = 'rotation'; description = 'Groups leading and lagging the S&P 500' },
   @{ command = 'upcoming'; description = 'The next 30 days' },
+  @{ command = 'compare';  description = 'Two or three assets side by side, e.g. /compare AMD MU' },
+  @{ command = 'portfolio'; description = 'A mix of holdings, e.g. /portfolio D05 40 BTC 60' },
+  @{ command = 'news';     description = 'Latest stories with links, e.g. /news AMD' },
+  @{ command = 'alerts';   description = 'Major-news and market-shock alerts, last 7 days' },
+  @{ command = 'status';   description = 'Is the data fresh, did the jobs run' },
   @{ command = 'help';     description = 'What the bot can do' }
 ) } | ConvertTo-Json -Depth 3
 Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setMyCommands" -ContentType 'application/json' -Body $menu
@@ -264,10 +285,15 @@ curl -s "https://api.telegram.org/bot$TOKEN/setMyCommands" -H 'content-type: app
   {"command":"triggers","description":"What fired in the latest snapshot"},
   {"command":"rotation","description":"Groups leading and lagging the S&P 500"},
   {"command":"upcoming","description":"The next 30 days"},
+  {"command":"compare","description":"Two or three assets side by side, e.g. /compare AMD MU"},
+  {"command":"portfolio","description":"A mix of holdings, e.g. /portfolio D05 40 BTC 60"},
+  {"command":"news","description":"Latest stories with links, e.g. /news AMD"},
+  {"command":"alerts","description":"Major-news and market-shock alerts, last 7 days"},
+  {"command":"status","description":"Is the data fresh, did the jobs run"},
   {"command":"help","description":"What the bot can do"}]}'
 ```
 
-If the menu was set before V4.2, run this again so that `/details` (and, from before V4.1, `/radar`) appears in it.
+If the menu was set before V6.0, run this again so that `/compare`, `/portfolio`, `/news`, `/alerts` and `/status` appear in it.
 
 **Groups.** Bots in groups have privacy mode on by default: they receive commands and replies to their own messages, not other chat. So in a group, ask a plain-English question by replying to one of the bot's messages, or turn privacy mode off with @BotFather (`/setprivacy`). In a group with other bots, commands may need the bot's name: `/check@YourBot D05` works.
 
@@ -286,7 +312,9 @@ If the menu was set before V4.2, run this again so that `/details` (and, from be
 
 `outcome` is `sent` (MarkdownV2), `sent-plain` (plain text, used for answers and as the fallback when Telegram rejects formatting) or `failed`.
 
-- **Changing the model:** edit `GEMINI_MODEL` in `wrangler.toml` and run `npx wrangler deploy`.
+- **Deploys (V6.0).** [`worker-deploy.yml`](../.github/workflows/worker-deploy.yml) runs the tests and then `wrangler deploy` whenever the Worker's code, `wrangler.toml`, or the engines it imports reach `main`. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Cloudflare dashboard → *My Profile → API Tokens → Create Token*, template *Edit Cloudflare Workers*) and, if the token sees more than one account, `CLOUDFLARE_ACCOUNT_ID`. Without them it leaves a notice and deploys nothing. A deploy uploads the code and the `[vars]` below; the secrets stay as they are in Cloudflare.
+- **Public settings** in `wrangler.toml` `[vars]`: `CONTEXT_URL` (the daily summary), `SITE_URL` (links), `CONTEXT_CACHE_SECONDS`, `NEWS_URL` (the hourly `news.json` on the `live` branch), `ALERTS_URL` (`data/alerts.json` on `main`), `GEMINI_MODEL` and `GITHUB_REPO` (whose Actions runs `/status` reads). A fork changes the addresses to its own.
+- **Changing the model:** edit `GEMINI_MODEL` in `wrangler.toml` and push to `main` (or run `npx wrangler deploy`).
 
 ## Rotating keys and turning it off
 
@@ -346,7 +374,7 @@ The tests need only Node.js 22 and no network: Telegram, GitHub Pages and Gemini
 node --test "worker/test/*.test.mjs"
 ```
 
-(or `npm test` in `worker/`). 141 tests: the secret and the allowlist on every route, the logs in every failure path, ticker lookup, number and date formatting (New York and Singapore across both clock changes), MarkdownV2 escaping and splitting at 4,096 characters, every command against a frozen copy of `bot_context.json` from before V5.0 and a frozen V5.0 one, every asset's `/details` card in the committed file and in the V5.0 copy (it fits one message, shows its date and repeats each N/A reason verbatim, the radar's included), every asset's plain `/check` card (it fits one message and uses none of the jargon: no beta, EWMA, VaR, Amihud, σ or quadrant), the plain-English vocabulary at the edges of each band (`test/plain.test.mjs`), the facts digest, the rules, the number check, the Gemini request and every failure, and follow-ups. The radar suite (`test/radar.test.mjs`) covers `/radar`, the tick-exact prices, the three pillars, the radar lines of `/check` (the tier names, all three stages of the medium stop, the warnings with their figures) and of `/details` and `/regime`, the earnings-gap and ex-dividend warnings, the digest's stops, rules 9 and 10, the number check on radar answers, a stop-loss question end to end, `/radar` through the webhook with clean logs, and (V5.2) the track-record lines of `/radar` and the digest. `test/golden.test.mjs` covers the weekly Gemini check against a fake Gemini: the ten questions built from the snapshot, a rule-keeping answer passing, invented figures, advice and forecasts failing (a negation just before them excused), the snapshot date in its usual spellings, a refused key failing the run and a rate limit after some answers not, the key never in the report, and the workflow skipping without its secret. The [`Worker tests`](../.github/workflows/worker.yml) workflow runs them on any change to `worker/` or to `data/bot_context.json`, so a change to the export that would break a reply shows up in CI.
+(or `npm test` in `worker/`). 173 tests (V6.0 adds `/news`, `/alerts`, `/compare`, `/portfolio`, `/status` and the buttons, each against fakes, the holdings list only in a private chat, and headlines never reaching Gemini): the secret and the allowlist on every route, the logs in every failure path, ticker lookup, number and date formatting (New York and Singapore across both clock changes), MarkdownV2 escaping and splitting at 4,096 characters, every command against a frozen copy of `bot_context.json` from before V5.0 and a frozen V5.0 one, every asset's `/details` card in the committed file and in the V5.0 copy (it fits one message, shows its date and repeats each N/A reason verbatim, the radar's included), every asset's plain `/check` card (it fits one message and uses none of the jargon: no beta, EWMA, VaR, Amihud, σ or quadrant), the plain-English vocabulary at the edges of each band (`test/plain.test.mjs`), the facts digest, the rules, the number check, the Gemini request and every failure, and follow-ups. The radar suite (`test/radar.test.mjs`) covers `/radar`, the tick-exact prices, the three pillars, the radar lines of `/check` (the tier names, all three stages of the medium stop, the warnings with their figures) and of `/details` and `/regime`, the earnings-gap and ex-dividend warnings, the digest's stops, rules 9 and 10, the number check on radar answers, a stop-loss question end to end, `/radar` through the webhook with clean logs, and (V5.2) the track-record lines of `/radar` and the digest. `test/golden.test.mjs` covers the weekly Gemini check against a fake Gemini: the ten questions built from the snapshot, a rule-keeping answer passing, invented figures, advice and forecasts failing (a negation just before them excused), the snapshot date in its usual spellings, a refused key failing the run and a rate limit after some answers not, the key never in the report, and the workflow skipping without its secret. The [`Worker tests`](../.github/workflows/worker.yml) workflow runs them on any change to `worker/`, the engines or `data/bot_context.json`, so a change to the export that would break a reply shows up in CI, and `worker-deploy.yml` runs them again before every deploy.
 
 To run it locally against real Telegram, put the four secrets in `worker/.dev.vars` (ignored by git) as `NAME=value` lines and run `npx wrangler dev`; it replies through the real bot.
 
@@ -358,7 +386,7 @@ package.json           "type": "module" and the test script; no dependencies
 src/index.js           routing, the secret check, the allowlist, logging
 src/telegram.js        reading updates; sending, splitting, the plain-text fallback, 429s
 src/context.js         fetching bot_context.json with edge caching, and every failure in words
-src/commands.js        the eight commands, plain and exact
+src/commands.js        every command, plain and exact
 src/tickers.js         from what someone types to a watchlist ticker
 src/radar.js           the Decision Radar and the macro regime as message lines (V4.1)
 src/plain.js           the plain-English vocabulary: every figure into words, nothing recomputed (V4.2)
@@ -368,6 +396,11 @@ src/prompt.js          the ten rules and the question as sent
 src/gemini.js          the generateContent call and its failures
 src/numbers.js         the number check
 src/answer.js          plain-English questions end to end
+src/compare.js         /compare (V6.0)
+src/portfolio.js       /portfolio, through the site's portfolio engine (V6.0)
+src/news.js            /news and /alerts from news.json and alerts.json (V6.0)
+src/status.js          /status: data age and the scheduled jobs' latest runs (V6.0)
+src/buttons.js         the buttons under /check and /details, and what a press asks for (V6.0)
 scripts/golden.mjs     the weekly check on Gemini's answers: ten golden questions, run by gemini-check.yml (V5.2)
 test/                  node --test suites, helpers and two frozen bot_context.json files (before and after V5.0)
 ```

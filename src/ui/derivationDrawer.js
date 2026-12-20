@@ -11,9 +11,14 @@
  * Phone: a bottom sheet covering 85% of the screen, dismissed by the close
  * button, Escape, the scrim or by dragging the handle down.
  *
+ * A metric with a history table (meta.table: every past earnings move, every big fall, V6.0) gets
+ * it as a section of its own, with a CSV download.
+ *
  * The drawer knows nothing about the matrix. It reads store.drawer
  * ({ open, ticker, traceId, trail }) and asks the app for the trace index.
  */
+
+import { toCsv, csvFilename, downloadCsv, tableCsvRows } from '../core/csvExport.js';
 
 const PROFILE_NAMES = Object.freeze({ CORPORATE: 'corporates', FINANCIAL: 'financial companies', REIT: 'REITs', ETF: 'ETFs', INDEX: 'indices', CRYPTO: 'crypto' });
 
@@ -116,6 +121,41 @@ export function mountDerivationDrawer(root, app, scrim) {
               </tr>`).join('')}
           </tbody>
         </table>
+      </section>`;
+  }
+
+  function tableCell(row, column) {
+    const value = row[column.key];
+    if (value === null || value === undefined || value === '') return `<td class="history-table__empty">${esc(column.empty ?? '—')}</td>`;
+    switch (column.unit) {
+      case 'date':
+        return `<td>${esc(h.shortDate(value, true))}</td>`;
+      case 'pct':
+        return `<td class="delta ${value < 0 ? 'delta--down' : value > 0 ? 'delta--up' : 'delta--flat'}">${esc(h.signedPercent(value, 1))}</td>`;
+      case 'ratio':
+        return `<td>${esc(`${h.formatNumber(value, 1)}×`)}</td>`;
+      case 'count':
+        return `<td>${esc(String(value))}${column.ongoingKey && row[column.ongoingKey] ? ' <span class="history-table__note">so far</span>' : ''}</td>`;
+      default:
+        return `<td class="history-table__text">${esc(String(value))}</td>`;
+    }
+  }
+
+  function tableSection(metric) {
+    const table = metric.status === 'ok' && metric.meta ? metric.meta.table : null;
+    if (!table || !Array.isArray(table.rows) || !table.rows.length) return '';
+    return `
+      <section class="drawer__section">
+        <div class="history-table__head">
+          <h3>${esc(table.caption)}</h3>
+          <button type="button" class="btn btn--sm" data-action="table-csv" title="Save this table as a CSV file">Download CSV</button>
+        </div>
+        <div class="history-table__scroll">
+          <table class="history-table">
+            <thead><tr>${table.columns.map((column) => `<th scope="col">${esc(column.label)}</th>`).join('')}</tr></thead>
+            <tbody>${table.rows.map((row) => `<tr>${table.columns.map((column) => tableCell(row, column)).join('')}</tr>`).join('')}</tbody>
+          </table>
+        </div>
       </section>`;
   }
 
@@ -265,6 +305,7 @@ export function mountDerivationDrawer(root, app, scrim) {
         ${glossarySection(metric, asset)}
         ${formulaSection(metric)}
         ${inputsSection(metric)}
+        ${tableSection(metric)}
         ${stepsSection(metric)}
         ${thresholdsSection(metric)}
         ${dependenciesSection(metric, index)}
@@ -296,6 +337,15 @@ export function mountDerivationDrawer(root, app, scrim) {
       case 'close':
         store.dispatch(actions.closeTrace());
         break;
+      case 'table-csv': {
+        const state = store.getState();
+        const metric = app.traceIndex(state.drawer.ticker).get(state.drawer.traceId);
+        const table = metric && metric.meta ? metric.meta.table : null;
+        if (!table) break;
+        const who = state.drawer.ticker ? `${String(state.drawer.ticker).replace(/[^A-Za-z0-9.-]/g, '')}-` : '';
+        downloadCsv(csvFilename(`${who}${table.filename ?? metric.id}`, state.snapshot ? state.snapshot.generatedAt : null), toCsv(tableCsvRows(table)));
+        break;
+      }
       case 'drill':
         store.dispatch(actions.drillTrace(control.dataset.trace));
         break;

@@ -1,0 +1,42 @@
+name: Health check
+
+# V6.0: once a day, scripts/health_check.py looks at whether QuantLens is still running (the
+# snapshot's age, every scheduled job's last run, the hourly news file, the alert log and the macro
+# calendar's coverage). With a problem it opens one issue titled "QuantLens health: ..." and keeps it
+# up to date; once every check passes it closes that issue. GitHub notifies you of the issue, so a
+# silent failure (a schedule switched off, a source that stopped answering) does not go unnoticed.
+#
+# It uses the workflow's own token only: read the repository and its Actions runs, write issues.
+
+on:
+  schedule:
+    # 03:15 UTC (11:15 in Singapore), about four hours after the daily refresh starts.
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: health
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check, and open or close the health issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/health_check.py

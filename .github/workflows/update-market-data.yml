@@ -88,6 +88,16 @@ jobs:
         id: fetch
         run: python scripts/fetch_fundamentals.py
 
+      # V6.0: when Yahoo could not serve the S&P 500, the Nasdaq or the Dow, extend the carried-over
+      # entry with FRED's closes. Its own step for the same reason as the next one: the key never
+      # reaches the step that runs third-party data code. Coins fall back to Binance inside the fetch
+      # step (no key needed). It never fails.
+      - name: Patch missing US index closes (FRED)
+        id: backfill
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python scripts/fetch_fundamentals.py --backfill
+
       # V5.0: the credit and rates pillars of the macro regime, from FRED. The key is given to this
       # step alone, never to the steps that run third-party data code. It never fails: without the
       # key, or when FRED is down, the snapshot keeps the VIX pillar (and yesterday's FRED readings,
