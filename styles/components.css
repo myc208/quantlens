@@ -2631,6 +2631,14 @@ code,
     font-size: var(--text-xs);
   }
 
+  /* A word badge ("Dead Money") wraps inside a narrow comparison cell instead of spilling over (V6.0). */
+  .cell .badge {
+    white-space: normal;
+    flex-wrap: wrap;
+    row-gap: 0;
+    line-height: 1.3;
+  }
+
   .correlation {
     padding: var(--space-3);
   }
@@ -4163,4 +4171,37 @@ th[aria-sort="ascending"] .board__sort::after {
 .history-table__empty,
 .history-table__note {
   color: var(--text-muted);
+}
+
+/* ---------------- The narrowest phones (V6.0) ---------------- */
+
+/* Three assets side by side on a 375px screen: every value has to fit its column. */
+@media (max-width: 420px) {
+  .cell {
+    padding: 6px 4px;
+  }
+
+  .cell .badge {
+    padding: 1px 4px;
+  }
+
+  /* "USD 33,579.40" breaks between the currency and the number rather than running past the column. */
+  .planner__price {
+    white-space: normal;
+  }
+
+  /* One size down, so a word value ("Not applicable") fits the column; a longer one is hyphenated
+     where the browser has a dictionary, rather than cut at any letter. */
+  .cell__value,
+  .metric-row--lead .cell__value {
+    font-size: var(--text-sm);
+    -webkit-hyphens: auto;
+    hyphens: auto;
+  }
+
+  /* A ticker breaks only after its "." or "-" (the <wbr> in the markup), never mid-symbol. */
+  .asset-head__ticker {
+    font-size: var(--text-sm);
+    overflow-wrap: normal;
+  }
 }

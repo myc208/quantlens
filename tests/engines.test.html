@@ -5394,6 +5394,94 @@
       });
     });
 
+    /* ================================================================== */
+    /* V6.0: the real site, every view, at phone, tablet and desktop widths */
+    /* ================================================================== */
+
+    suite('every view at phone, tablet and desktop widths (V6.0)', () => {
+      const WIDTHS = [375, 768, 1280];
+      const PANELS = { compare: 'comparison-matrix', leaderboard: 'leaderboard', portfolio: 'portfolio', rotation: 'rotation', news: 'news' };
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(check, timeoutMs, what) {
+        const started = Date.now();
+        while (!check()) {
+          if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+          await pause(50);
+        }
+      }
+      // The site itself in a same-origin frame of the given width: its media queries see that width.
+      async function openSite(width, query) {
+        const frame = document.createElement('iframe');
+        frame.title = `QuantLens at ${width}px`;
+        frame.style.cssText = `position:absolute;left:-12000px;top:0;width:${width}px;height:900px;border:0`;
+        frame.src = `../index.html${query}`;
+        document.body.appendChild(frame);
+        await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+        const win = frame.contentWindow;
+        const errors = [];
+        win.addEventListener('error', (event) => errors.push(String(event.message)));
+        win.addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
+        const consoleError = win.console.error.bind(win.console);
+        win.console.error = (...parts) => { errors.push(parts.map(String).join(' ')); consoleError(...parts); };
+        await waitFor(() => win.QuantLens && win.QuantLens.store.getState().status !== 'loading', 30000, 'the site to boot');
+        return { frame, win, doc: frame.contentDocument, errors };
+      }
+      const settle = (win) => new Promise((resolve) => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+      const overflow = (doc, width) => doc.documentElement.scrollWidth - width;
+
+      for (const width of WIDTHS) {
+        test(`${width}px: every view renders, nothing scrolls the page sideways, and no script error`, async () => {
+          const site = await openSite(width, '?p=AMD:40,D05.SI:35,BTC-USD:25');
+          try {
+            const { win, doc, errors } = site;
+            expect(win.QuantLens.store.getState().status).toBe('ready');
+            const tablist = doc.querySelector('[role="tablist"]');
+            expect(tablist.getBoundingClientRect().right).toBeAtMost(width + 1);   // the tab bar fits (or scrolls inside itself)
+            for (const [view, panelId] of Object.entries(PANELS)) {
+              doc.getElementById(`tab-${view}`).click();
+              await settle(win);
+              await pause(60);
+              const panel = doc.getElementById(panelId);
+              expect(`${view}: ${panel.hidden ? 'hidden' : 'shown'}`).toBe(`${view}: shown`);
+              expect(panel.innerText.trim().length).toBeGreaterThan(60);
+              for (const [other, otherId] of Object.entries(PANELS)) {
+                if (other !== view) expect(`${other}: ${doc.getElementById(otherId).hidden}`).toBe(`${other}: true`);
+              }
+              expect(`${view}: ${overflow(doc, width)}px too wide`).toBe(`${view}: ${Math.min(0, overflow(doc, width))}px too wide`);
+            }
+            expect(errors).toEqual([]);
+          } finally {
+            site.frame.remove();
+          }
+        });
+      }
+
+      test('375px: a metric\'s derivation opens as a sheet that fits the screen, and closes again', async () => {
+        const site = await openSite(375, '?view=compare');
+        try {
+          const { win, doc, errors } = site;
+          const cell = doc.querySelector('#comparison-matrix [data-action="trace"][data-trace="drawdownHistory"]')
+            ?? doc.querySelector('#comparison-matrix [data-action="trace"]');
+          cell.click();
+          await settle(win);
+          const state = win.QuantLens.store.getState();
+          expect(state.drawer.open).toBeTrue();
+          const drawer = doc.getElementById('drawer-title').closest('aside, section, div[role="dialog"], .drawer') ?? doc.getElementById('drawer-title').parentElement;
+          expect(doc.getElementById('drawer-title').innerText.trim().length).toBeGreaterThan(3);
+          const box = drawer.getBoundingClientRect();
+          expect(box.left).toBeAtLeast(-1);
+          expect(box.right).toBeAtMost(375 + 1);
+          expect(overflow(doc, 375)).toBeAtMost(0);
+          doc.querySelector('[data-action="close"]').click();
+          await settle(win);
+          expect(win.QuantLens.store.getState().drawer.open).toBeFalse();
+          expect(errors).toEqual([]);
+        } finally {
+          site.frame.remove();
+        }
+      });
+    });
+
     suite('five-year record: every earnings move and every big fall, checked by hand (V6.0)', () => {
       const weekdaySeries = (start, closes) => {
         const dates = [];

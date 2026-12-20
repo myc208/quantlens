@@ -848,13 +848,18 @@ export function mountComparisonMatrix(root, app) {
       </tbody>`;
   }
 
+  /** The ticker, breakable only after its "." or "-" (D05. / SI) when a phone column is too narrow (V6.0). */
+  function tickerHtml(ticker) {
+    return `<span class="asset-head__symbol">${esc(ticker).replace(/([.-])/g, '$1<wbr>')}</span>`;
+  }
+
   function headCell(asset) {
     const stale = asset.status === 'stale';
     return `
       <th scope="col">
         <div class="asset-head">
           <div class="asset-head__id">
-            <span class="asset-head__ticker">${esc(asset.ticker)}</span>
+            <span class="asset-head__ticker">${tickerHtml(asset.ticker)}</span>
             <span class="asset-head__name" title="${esc(asset.name)}">${esc(asset.name)}</span>
             <span class="asset-head__meta">
               <span class="chip">${esc(asset.market === 'CRYPTO' ? 'Crypto' : asset.market)}</span>
